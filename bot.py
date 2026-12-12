@@ -7,8 +7,9 @@ COOKIES = "/tmp/c.txt" if os.path.exists("/tmp/c.txt") else None
 RUN_SECONDS = float(os.environ.get("RUN_SECONDS", "13680"))
 URL_RE = re.compile(r'https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?v=|shorts/|live/|embed/)|youtu\.be/)[\w\-=&%.?/]+')
 LRC_RE = re.compile(r'\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]')
+PER_PAGE = 8
 
-PENDING = {}
+RESULTS = {}
 
 
 def log(*a):
@@ -30,6 +31,14 @@ def send_text(chat, text, markup=None):
     r = call("sendMessage", **params)
     log("send_text", chat, r.get("ok"), r.get("description", ""))
     return r
+
+
+def fmt_dur(s):
+    try:
+        s = int(float(s))
+        return f"{s // 60}:{s % 60:02d}"
+    except Exception:
+        return ""
 
 
 def base_cmd():
@@ -90,20 +99,28 @@ def search_lyrics(query):
         items = r.json()
     except Exception as e:
         log("lrclib EXC", repr(e))
-        return None
+        return []
     if not isinstance(items, list):
-        return None
+        return []
+    out, seen = [], set()
     for it in items:
-        plain = it.get("plainLyrics") or ""
-        synced = it.get("syncedLyrics") or ""
         if it.get("instrumental"):
             continue
-        lyrics = plain.strip() or LRC_RE.sub("", synced).strip()
-        if lyrics:
-            return {"artist": (it.get("artistName") or "").strip(),
-                    "title": (it.get("trackName") or "").strip(),
-                    "lyrics": lyrics}
-    return None
+        plain = (it.get("plainLyrics") or "").strip()
+        synced = it.get("syncedLyrics") or ""
+        lyrics = plain or LRC_RE.sub("", synced).strip()
+        if not lyrics:
+            continue
+        title = (it.get("trackName") or "").strip()
+        artist = (it.get("artistName") or "").replace(" - Topic", "").strip()
+        if not title:
+            continue
+        k = (title.lower(), artist.lower())
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append({"title": title, "artist": artist, "lyrics": lyrics, "dur": it.get("duration") or 0})
+    return out
 
 
 def do_download(chat, title, artist, target=None):
@@ -121,6 +138,35 @@ def do_download(chat, title, artist, target=None):
         send_text(chat, ("❌ Couldn't get that song.\n" + str(e))[:300])
 
 
+def show_picker(chat, key, page):
+    items = RESULTS.get(key, [])
+    start = page * PER_PAGE
+    chunk = items[start:start + PER_PAGE]
+    rows = []
+    for j, it in enumerate(chunk):
+        idx = start + j
+        label = f"{it['title']} — {it['artist']}"
+        rows.append([{"text": label[:64], "callback_data": f"s:{key}:{idx}"}])
+    if start + PER_PAGE < len(items):
+        rows.append([{"text": "▸ More results", "callback_data": f"p:{key}:{page + 1}"}])
+    send_text(chat, f"🎵 Found {len(items)} matches. Pick a song:", markup={"inline_keyboard": rows})
+
+
+def show_lyrics(chat, key, idx):
+    items = RESULTS.get(key, [])
+    if idx >= len(items):
+        send_text(chat, "That result expired. Send the song name again.")
+        return
+    it = items[idx]
+    header = f"🎵 {it['title']}" + (f" — {it['artist']}" if it["artist"] else "")
+    body = it["lyrics"]
+    maxlen = 4096 - len(header) - 40
+    if len(body) > maxlen:
+        body = body[:maxlen] + "\n…"
+    markup = {"inline_keyboard": [[{"text": "⬇️ Download Song", "callback_data": f"d:{key}:{idx}"}]]}
+    send_text(chat, f"{header}\n\n{body}", markup=markup)
+
+
 def handle_text(chat, text):
     text = (text or "").strip()
     m = URL_RE.search(text)
@@ -129,36 +175,41 @@ def handle_text(chat, text):
         do_download(chat, title, artist, target=m.group(0))
         return
     if text.startswith("/start") or text.startswith("/help"):
-        send_text(chat, "🎵 Send a song name to get lyrics + a Download button, "
-                        "or send a YouTube link to get the MP3 directly.")
+        send_text(chat, "🎵 Send a song or artist name for lyrics + download, "
+                        "or send a YouTube link for the MP3 directly.")
         return
     if not text:
         return
-    res = search_lyrics(text)
-    if res:
+    items = search_lyrics(text)
+    if items:
         key = hashlib.md5(text.lower().encode()).hexdigest()[:10]
-        PENDING[key] = (res["artist"], res["title"])
-        header = f"🎵 {res['title']}" + (f" — {res['artist']}" if res["artist"] else "")
-        body = res["lyrics"]
-        maxlen = 4096 - len(header) - 40
-        if len(body) > maxlen:
-            body = body[:maxlen] + "\n…"
-        markup = {"inline_keyboard": [[{"text": "⬇️ Download Song", "callback_data": f"dl:{key}"}]]}
-        send_text(chat, f"{header}\n\n{body}", markup=markup)
+        RESULTS[key] = items
+        if len(items) == 1:
+            show_lyrics(chat, key, 0)
+        else:
+            show_picker(chat, key, 0)
     else:
         send_text(chat, f"No lyrics found for “{text}”. Downloading the song instead…")
         do_download(chat, text, "", target=f"ytsearch1:{text}")
 
 
 def handle_callback(chat, data):
-    if data.startswith("dl:"):
-        key = data[3:]
-        pair = PENDING.get(key)
-        if not pair:
-            send_text(chat, "That button expired. Send the song name again.")
+    try:
+        kind, key, idx = data.split(":")
+        idx = int(idx)
+    except Exception:
+        return
+    if kind == "p":
+        show_picker(chat, key, idx)
+    elif kind == "s":
+        show_lyrics(chat, key, idx)
+    elif kind == "d":
+        items = RESULTS.get(key, [])
+        if idx >= len(items):
+            send_text(chat, "That song expired. Send the name again.")
             return
-        artist, title = pair
-        do_download(chat, title, artist)
+        it = items[idx]
+        do_download(chat, it["title"], it["artist"], target=f"ytsearch1:{(it['artist'] + ' ' + it['title']).strip()}")
 
 
 def main():
