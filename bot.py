@@ -1,19 +1,122 @@
-import os, re, json, time, subprocess, requests, hashlib
+import os, re, json, time, subprocess, requests, hashlib, base64
 
 TG = os.environ["TG"]
 API = f"https://api.telegram.org/bot{TG}"
 PROXY = "socks5h://127.0.0.1:40000"
 COOKIES = "/tmp/c.txt" if os.path.exists("/tmp/c.txt") else None
 RUN_SECONDS = float(os.environ.get("RUN_SECONDS", "13680"))
+REPO = os.environ.get("GITHUB_REPOSITORY", "timloki11/melka-runner")
+GH_TOKEN = os.environ.get("GH_TOKEN", "")
 URL_RE = re.compile(r'https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?v=|shorts/|live/|embed/)|youtu\.be/)[\w\-=&%.?/]+')
 LRC_RE = re.compile(r'\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]')
-PER_PAGE = 16
-
+PER_PAGE = 12
+SUPPORT = "💬 Support: @tim_melka"
+LANGS = {}
 RESULTS = {}
+PENDING_TEXT = {}
+
+TXT = {
+    "en": {
+        "choose": "🌐 Choose your language / ቋንቋ ይምረጡ / Afaan filadhaa",
+        "welcome": "🎵 Send a song or artist name for lyrics + download, or send a YouTube link for the MP3.",
+        "searching": "🔎 Searching…",
+        "found": "🎵 {n} songs — page {p}/{q}. Tap one:",
+        "downloading": "⬇️ Downloading your song…",
+        "no_results": "No results for “{q}”. Downloading directly…",
+        "no_lyrics": "Lyrics not available for this one, but you can still download it.",
+        "expired": "That result expired. Send the name again.",
+        "download_btn": "⬇️ Download Song",
+        "back_btn": "◀ Back to list",
+        "prev": "◀ Prev",
+        "next": "Next ▶",
+        "failed": "❌ Couldn't get that song.",
+        "lang_set": "✅ Language set to English. Send a song name or YouTube link.",
+        "changed": "🌐 Pick a new language:",
+    },
+    "am": {
+        "choose": "🌐 ቋንቋ ይምረጡ / Choose language / Afaan filadhaa",
+        "welcome": "🎵 የዘፈን ስም ወይም የዘፈን ባለቤት ስም ይላኩ — ግጥምና ማውረድ። ወይም የYouTube ሊንክ ይላኩ — MP3።",
+        "searching": "🔎 በመፈለግ ላይ…",
+        "found": "🎵 {n} ዘፈኖች — ገጽ {p}/{q}። አንዱን ይምረጡ፦",
+        "downloading": "⬇️ ዘፈንዎን በማውረድ ላይ…",
+        "no_results": "“{q}” ምንም አልተገኘም። በቀጥታ በማውረድ ላይ…",
+        "no_lyrics": "ለዚህ ግጥም አልተገኘም፣ ግን ማውረድ ይችላሉ።",
+        "expired": "ያ ውጤት አልፏል። ስሙን እንደገና ይላኩ።",
+        "download_btn": "⬇️ ዘፈን አውርድ",
+        "back_btn": "◀ ወደ ዝርዝር",
+        "prev": "◀ ቀዳሚ",
+        "next": "ቀጣይ ▶",
+        "failed": "❌ ያንን ዘፈን ማግኘት አልተቻለም።",
+        "lang_set": "✅ ቋንቋ ወደ አማርኛ ተቀይሯል። የዘፈን ስም ወይም ሊንክ ይላኩ።",
+        "changed": "🌐 አዲስ ቋንቋ ይምረጡ፦",
+    },
+    "om": {
+        "choose": "🌐 Afaan filadhaa / Choose language / ቋንቋ ይምረጡ",
+        "welcome": "🎵 Maqaa faarfannaa yookaan maqaa weellisaa ergaa — barruulee fi buufannaa. Yookaan liinkii YouTube ergaa — MP3.",
+        "searching": "🔎 Barbaadaa jira…",
+        "found": "🎵 Faarfannawwan {n} — fuula {p}/{q}. Tokko filadhaa:",
+        "downloading": "⬇️ Faarfannaa keessan buufachaa jira…",
+        "no_results": "“{q}” hin argamne. Kallattiin buufachaa jira…",
+        "no_lyrics": "Barruun isa kanaaf hin argamne, garuu buufachuu dandeessu.",
+        "expired": "Bu'aanni sun darbeera. Maqaa irra deebi'ii ergaa.",
+        "download_btn": "⬇️ Faarfannaa buufadhu",
+        "back_btn": "◀ Gara tarreeffamaa",
+        "prev": "◀ Dura",
+        "next": "Itti aanu ▶",
+        "failed": "❌ Faarfannaa sana argachuu hin dandeenye.",
+        "lang_set": "✅ Afaan Afaan Oromootti jijjiirameera. Maqaa faarfannaa yookaan liinkii ergaa.",
+        "changed": "🌐 Afaan haaraa filadhaa:",
+    },
+}
 
 
 def log(*a):
     print(*a, flush=True)
+
+
+def tr(chat, key, **kw):
+    lang = get_lang(chat) or "en"
+    s = TXT.get(lang, TXT["en"]).get(key) or TXT["en"][key]
+    return s.format(**kw) if kw else s
+
+
+def load_langs():
+    try:
+        with open("langs.json", "r", encoding="utf-8") as f:
+            LANGS.update(json.load(f))
+    except Exception:
+        pass
+
+
+def save_langs():
+    try:
+        with open("langs.json", "w", encoding="utf-8") as f:
+            json.dump(LANGS, f, ensure_ascii=False)
+    except Exception:
+        pass
+    if not GH_TOKEN:
+        return
+    api = f"https://api.github.com/repos/{REPO}/contents/langs.json"
+    hdr = {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}
+    try:
+        cur = requests.get(api, headers=hdr, timeout=20).json()
+        sha = cur.get("sha") if isinstance(cur, dict) else None
+        content = base64.b64encode(json.dumps(LANGS, ensure_ascii=False).encode()).decode()
+        body = {"message": "langs", "content": content, "branch": "main"}
+        if sha:
+            body["sha"] = sha
+        requests.put(api, headers=hdr, json=body, timeout=20)
+    except Exception as e:
+        log("save_langs EXC", repr(e))
+
+
+def get_lang(chat):
+    return LANGS.get(str(chat))
+
+
+def set_lang(chat, code):
+    LANGS[str(chat)] = code
+    save_langs()
 
 
 def call(method, **params):
@@ -24,18 +127,26 @@ def call(method, **params):
         return {"ok": False, "description": str(e)}
 
 
+def with_support(text):
+    return text if SUPPORT in text else f"{text.rstrip()}\n\n{SUPPORT}"
+
+
 def send_text(chat, text, markup=None):
-    params = {"chat_id": chat, "text": text[:4096], "disable_web_page_preview": "true"}
+    params = {"chat_id": chat, "text": with_support(text)[:4096], "disable_web_page_preview": "true"}
     if markup:
         params["reply_markup"] = json.dumps(markup)
     return call("sendMessage", **params)
 
 
 def edit_text(chat, mid, text, markup=None):
-    params = {"chat_id": chat, "message_id": mid, "text": text[:4096], "disable_web_page_preview": "true"}
+    params = {"chat_id": chat, "message_id": mid, "text": with_support(text)[:4096], "disable_web_page_preview": "true"}
     if markup:
         params["reply_markup"] = json.dumps(markup)
     return call("editMessageText", **params)
+
+
+def clip(s, n):
+    return s if len(s) <= n else s[: n - 1] + "…"
 
 
 def base_cmd():
@@ -93,7 +204,7 @@ def send_audio(chat, path, title, artist):
     if artist:
         cap += f" — {artist}"
         data["performer"] = artist
-    data["caption"] = cap
+    data["caption"] = with_support(cap)
     try:
         dur = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                               "-of", "default=nw=1:nk=1", path], capture_output=True, text=True).stdout.strip()
@@ -169,7 +280,7 @@ def search_all(query):
 
 
 def do_download(chat, title, artist, target=None):
-    send_text(chat, "⬇️ Downloading your song…")
+    send_text(chat, tr(chat, "downloading"))
     call("sendChatAction", chat_id=chat, action="upload_voice")
     try:
         target = target or f"ytsearch1:{(artist + ' ' + title).strip()}"
@@ -180,31 +291,26 @@ def do_download(chat, title, artist, target=None):
             send_text(chat, "❌ " + str(r.get("description", "send failed")))
     except Exception as e:
         log("download EXC", repr(e))
-        send_text(chat, ("❌ Couldn't get that song.\n" + str(e))[:300])
+        send_text(chat, f"{tr(chat, 'failed')}\n{str(e)[:200]}")
 
 
-def picker_markup(key, page):
+def picker_markup(chat, key, page):
     items = RESULTS.get(key, [])
     pages = max(1, (len(items) + PER_PAGE - 1) // PER_PAGE)
     page = max(0, min(page, pages - 1))
     start = page * PER_PAGE
-    chunk = items[start:start + PER_PAGE]
-    rows, row = [], []
-    for j, it in enumerate(chunk):
+    rows = []
+    for j, it in enumerate(items[start:start + PER_PAGE]):
         idx = start + j
-        lbl = it["title"] + (f" ({fmt_dur(it['dur'])})" if it.get("dur") and fmt_dur(it.get("dur")) else "")
-        row.append({"text": lbl[:34], "callback_data": f"s:{key}:{idx}"})
-        if len(row) == 2:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row)
+        d = fmt_dur(it.get("dur"))
+        label = it["title"] + (f"  ·  {d}" if d else "")
+        rows.append([{"text": clip(label, 44), "callback_data": f"s:{key}:{idx}"}])
     nav = []
     if page > 0:
-        nav.append({"text": "◀ Prev", "callback_data": f"p:{key}:{page - 1}"})
+        nav.append({"text": tr(chat, "prev"), "callback_data": f"p:{key}:{page - 1}"})
     nav.append({"text": f"{page + 1}/{pages}", "callback_data": "n"})
     if page < pages - 1:
-        nav.append({"text": "Next ▶", "callback_data": f"p:{key}:{page + 1}"})
+        nav.append({"text": tr(chat, "next"), "callback_data": f"p:{key}:{page + 1}"})
     rows.append(nav)
     return {"inline_keyboard": rows}, page, pages
 
@@ -212,10 +318,10 @@ def picker_markup(key, page):
 def show_picker(chat, key, page, mid=None):
     items = RESULTS.get(key, [])
     if not items:
-        send_text(chat, "That search expired. Send the name again.")
+        send_text(chat, tr(chat, "expired"))
         return
-    markup, page, pages = picker_markup(key, page)
-    text = f"🎵 {len(items)} songs — page {page + 1}/{pages}. Tap one:"
+    markup, page, pages = picker_markup(chat, key, page)
+    text = tr(chat, "found", n=len(items), p=page + 1, q=pages)
     r = edit_text(chat, mid, text, markup) if mid else send_text(chat, text, markup)
     if mid and not r.get("ok"):
         send_text(chat, text, markup)
@@ -224,18 +330,18 @@ def show_picker(chat, key, page, mid=None):
 def show_lyrics(chat, key, idx, mid=None):
     items = RESULTS.get(key, [])
     if idx >= len(items):
-        send_text(chat, "That result expired. Send the name again.")
+        send_text(chat, tr(chat, "expired"))
         return
     it = items[idx]
     header = f"🎵 {it['title']}" + (f" — {it['artist']}" if it["artist"] else "")
-    body = it["lyrics"].strip() or "Lyrics not available for this one, but you can still download it."
-    maxlen = 4096 - len(header) - 60
+    body = it["lyrics"].strip() or tr(chat, "no_lyrics")
+    maxlen = 4096 - len(header) - 60 - len(SUPPORT)
     if len(body) > maxlen:
         body = body[:maxlen] + "\n…"
     back_page = idx // PER_PAGE
     markup = {"inline_keyboard": [
-        [{"text": "⬇️ Download Song", "callback_data": f"d:{key}:{idx}"}],
-        [{"text": "◀ Back to list", "callback_data": f"p:{key}:{back_page}"}],
+        [{"text": tr(chat, "download_btn"), "callback_data": f"d:{key}:{idx}"}],
+        [{"text": tr(chat, "back_btn"), "callback_data": f"p:{key}:{back_page}"}],
     ]}
     text = f"{header}\n\n{body}"
     r = edit_text(chat, mid, text, markup) if mid else send_text(chat, text, markup)
@@ -243,54 +349,85 @@ def show_lyrics(chat, key, idx, mid=None):
         send_text(chat, text, markup)
 
 
+def show_lang(chat, changed=False):
+    text = tr(chat, "changed") if changed else tr(chat, "choose")
+    markup = {"inline_keyboard": [
+        [{"text": "English", "callback_data": "lang:en"}],
+        [{"text": "አማርኛ", "callback_data": "lang:am"}],
+        [{"text": "Afaan Oromoo", "callback_data": "lang:om"}],
+    ]}
+    send_text(chat, text, markup=markup)
+
+
 def handle_text(chat, text):
     text = (text or "").strip()
+    low = text.lower()
+    if text.startswith("/language") or text.startswith("/lang"):
+        show_lang(chat, changed=True)
+        return
     m = URL_RE.search(text)
     if m:
         title, artist = get_meta(m.group(0))
         do_download(chat, title, artist, target=m.group(0))
         return
-    if text.startswith("/start") or text.startswith("/help"):
-        send_text(chat, "🎵 Send a song or artist name for lyrics + download, "
-                        "or send a YouTube link for the MP3 directly.")
+    if text.startswith("/start"):
+        if not get_lang(chat):
+            show_lang(chat)
+        else:
+            send_text(chat, tr(chat, "welcome"))
+        return
+    if text.startswith("/help"):
+        send_text(chat, tr(chat, "welcome") + "\n/language — change language")
         return
     if not text:
         return
-    msg = send_text(chat, "🔎 Searching…")
+    if not get_lang(chat):
+        PENDING_TEXT[chat] = text
+        show_lang(chat)
+        return
+    msg = send_text(chat, tr(chat, "searching"))
     mid = (msg.get("result") or {}).get("message_id")
     items = search_all(text)
     if items:
-        key = hashlib.md5(text.lower().encode()).hexdigest()[:10]
+        key = hashlib.md5((str(chat) + low).encode()).hexdigest()[:10]
         RESULTS[key] = items
         if len(items) == 1:
             show_lyrics(chat, key, 0, mid=mid)
         else:
             show_picker(chat, key, 0, mid=mid)
     else:
+        text_no = tr(chat, "no_results", q=text)
         if mid:
-            edit_text(chat, mid, f"No results for “{text}”. Downloading directly…")
+            edit_text(chat, mid, text_no)
         else:
-            send_text(chat, f"No results for “{text}”. Downloading directly…")
+            send_text(chat, text_no)
         do_download(chat, text, "", target=f"ytsearch1:{text}")
 
 
 def handle_callback(chat, data, mid=None):
+    if data.startswith("lang:"):
+        code = data.split(":", 1)[1]
+        if code in ("en", "am", "om"):
+            set_lang(chat, code)
+            send_text(chat, tr(chat, "lang_set"))
+            pend = PENDING_TEXT.pop(chat, None)
+            if pend:
+                handle_text(chat, pend)
+        return
     parts = data.split(":")
     kind = parts[0]
-    if kind == "n":
-        return
-    if len(parts) < 3:
+    if kind == "n" or len(parts) < 3:
         return
     key = parts[1]
     idx = int(parts[2])
-    if kind == "p" or kind == "b":
+    if kind in ("p", "b"):
         show_picker(chat, key, idx, mid=mid)
     elif kind == "s":
         show_lyrics(chat, key, idx, mid=mid)
     elif kind == "d":
         items = RESULTS.get(key, [])
         if idx >= len(items):
-            send_text(chat, "That song expired. Send the name again.")
+            send_text(chat, tr(chat, "expired"))
             return
         it = items[idx]
         target = it.get("yturl") or f"ytsearch1:{(it['artist'] + ' ' + it['title']).strip()}"
@@ -298,9 +435,10 @@ def handle_callback(chat, data, mid=None):
 
 
 def main():
+    load_langs()
     deadline = time.time() + RUN_SECONDS
     offset = 0
-    log("start", time.strftime("%H:%M:%S"), "run_seconds", RUN_SECONDS)
+    log("start", time.strftime("%H:%M:%S"), "run_seconds", RUN_SECONDS, "users", len(LANGS))
     log("delhook", call("deleteWebhook", drop_pending_updates="false").get("ok"))
     log("polling")
     while time.time() < deadline:
