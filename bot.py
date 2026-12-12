@@ -7,6 +7,8 @@ COOKIES = "/tmp/c.txt" if os.path.exists("/tmp/c.txt") else None
 RUN_SECONDS = float(os.environ.get("RUN_SECONDS", "13680"))
 REPO = os.environ.get("GITHUB_REPOSITORY", "timloki11/melka-runner")
 GH_TOKEN = os.environ.get("GH_TOKEN", "")
+CHANNEL = "@Melka_Store"
+CHANNEL_URL = "https://t.me/Melka_Store"
 URL_RE = re.compile(r'https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?v=|shorts/|live/|embed/)|youtu\.be/)[\w\-=&%.?/]+')
 LRC_RE = re.compile(r'\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]')
 PER_PAGE = 12
@@ -19,6 +21,10 @@ TXT = {
     "en": {
         "choose": "🌐 Choose your language / ቋንቋ ይምረጡ / Afaan filadhaa",
         "welcome": "🎵 Send a song or artist name for lyrics + download, or send a YouTube link for the MP3.",
+        "howto": ("🤖 How to use:\n"
+                  "• Send a song or artist name → lyrics + ⬇️ Download button\n"
+                  "• Send a YouTube link → MP3 directly\n"
+                  "• /language → change language"),
         "searching": "🔎 Searching…",
         "found": "🎵 {n} songs — page {p}/{q}. Tap one:",
         "downloading": "⬇️ Downloading your song…",
@@ -30,12 +36,21 @@ TXT = {
         "prev": "◀ Prev",
         "next": "Next ▶",
         "failed": "❌ Couldn't get that song.",
-        "lang_set": "✅ Language set to English. Send a song name or YouTube link.",
+        "lang_set": "✅ Language set to English.",
         "changed": "🌐 Pick a new language:",
+        "join": "📢 Join our channel to use the bot, then tap ✅ Check.\nቻናላችንን ይቀላቀሉ ከዚያ ✅ Check ይጫኑ።\nChaanaala keenya seeniitii ✅ Check tuqi.",
+        "join_btn": "📢 Join Channel",
+        "check_btn": "✅ Check",
+        "not_joined": "❌ You haven't joined yet. Join the channel and tap ✅ Check.",
+        "verified": "✅ Verified! Welcome.",
     },
     "am": {
         "choose": "🌐 ቋንቋ ይምረጡ / Choose language / Afaan filadhaa",
         "welcome": "🎵 የዘፈን ስም ወይም የዘፈን ባለቤት ስም ይላኩ — ግጥምና ማውረድ። ወይም የYouTube ሊንክ ይላኩ — MP3።",
+        "howto": ("🤖 እንዴት እንደሚጠቀሙ፦\n"
+                  "• የዘፈን ወይም የዘፈን ባለቤት ስም ይላኩ → ግጥም + ⬇️ ማውረድ\n"
+                  "• የYouTube ሊንክ ይላኩ → በቀጥታ MP3\n"
+                  "• /language → ቋንቋ ይቀይሩ"),
         "searching": "🔎 በመፈለግ ላይ…",
         "found": "🎵 {n} ዘፈኖች — ገጽ {p}/{q}። አንዱን ይምረጡ፦",
         "downloading": "⬇️ ዘፈንዎን በማውረድ ላይ…",
@@ -47,12 +62,21 @@ TXT = {
         "prev": "◀ ቀዳሚ",
         "next": "ቀጣይ ▶",
         "failed": "❌ ያንን ዘፈን ማግኘት አልተቻለም።",
-        "lang_set": "✅ ቋንቋ ወደ አማርኛ ተቀይሯል። የዘፈን ስም ወይም ሊንክ ይላኩ።",
+        "lang_set": "✅ ቋንቋ ወደ አማርኛ ተቀይሯል።",
         "changed": "🌐 አዲስ ቋንቋ ይምረጡ፦",
+        "join": "📢 ቦቱን ለመጠቀም ቻናላችንን ይቀላቀሉ፣ ከዚያ ✅ Check ይጫኑ።\nJoin our channel then tap ✅ Check.",
+        "join_btn": "📢 ቻናል ይቀላቀሉ",
+        "check_btn": "✅ አረጋግጥ",
+        "not_joined": "❌ ገና አልተቀላቀሉም። ይቀላቀሉ እና ✅ አረጋግጥ ይጫኑ።",
+        "verified": "✅ ተረጋግጧል! እንኳን ደህና መጡ።",
     },
     "om": {
         "choose": "🌐 Afaan filadhaa / Choose language / ቋንቋ ይምረጡ",
         "welcome": "🎵 Maqaa faarfannaa yookaan maqaa weellisaa ergaa — barruulee fi buufannaa. Yookaan liinkii YouTube ergaa — MP3.",
+        "howto": ("🤖 Akkamitti fayyadamuu:\n"
+                  "• Maqaa faarfannaa yookaan weellisaa ergaa → barruu + ⬇️ buufannaa\n"
+                  "• Liinkii YouTube ergaa → MP3 kallattiin\n"
+                  "• /language → afaan jijjiiri"),
         "searching": "🔎 Barbaadaa jira…",
         "found": "🎵 Faarfannawwan {n} — fuula {p}/{q}. Tokko filadhaa:",
         "downloading": "⬇️ Faarfannaa keessan buufachaa jira…",
@@ -64,8 +88,13 @@ TXT = {
         "prev": "◀ Dura",
         "next": "Itti aanu ▶",
         "failed": "❌ Faarfannaa sana argachuu hin dandeenye.",
-        "lang_set": "✅ Afaan Afaan Oromootti jijjiirameera. Maqaa faarfannaa yookaan liinkii ergaa.",
+        "lang_set": "✅ Afaan Afaan Oromootti jijjiirameera.",
         "changed": "🌐 Afaan haaraa filadhaa:",
+        "join": "📢 Bot kana fayyadamuuf chaanaala keenya seenaa, sana booda ✅ Check tuqi.\nJoin our channel then tap ✅ Check.",
+        "join_btn": "📢 Chaanaala seeni",
+        "check_btn": "✅ Mirkaneessi",
+        "not_joined": "❌ Amma hin seenne. Seeniitii ✅ Mirkaneessi tuqi.",
+        "verified": "✅ Mirkaneefame! Baga nagaan dhuftan.",
     },
 }
 
@@ -147,6 +176,43 @@ def edit_text(chat, mid, text, markup=None):
 
 def clip(s, n):
     return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def is_member(chat):
+    try:
+        r = requests.get(f"{API}/getChatMember", params={"chat_id": CHANNEL, "user_id": chat}, timeout=20).json()
+        if not r.get("ok"):
+            log("getChatMember ERR", r.get("description"))
+            return None
+        return r["result"]["status"] in ("creator", "administrator", "member", "restricted")
+    except Exception as e:
+        log("member EXC", repr(e))
+        return None
+
+
+def passes(chat):
+    m = is_member(chat)
+    if m is None:
+        return True  # API error -> don't lock users out; log for admin
+    return m
+
+
+def show_join(chat):
+    markup = {"inline_keyboard": [
+        [{"text": tr(chat, "join_btn"), "url": CHANNEL_URL}],
+        [{"text": tr(chat, "check_btn"), "callback_data": "chk"}],
+    ]}
+    send_text(chat, tr(chat, "join"), markup)
+
+
+def show_lang(chat, changed=False):
+    text = tr(chat, "changed") if changed else tr(chat, "choose")
+    markup = {"inline_keyboard": [
+        [{"text": "English", "callback_data": "lang:en"}],
+        [{"text": "አማርኛ", "callback_data": "lang:am"}],
+        [{"text": "Afaan Oromoo", "callback_data": "lang:om"}],
+    ]}
+    send_text(chat, text, markup=markup)
 
 
 def base_cmd():
@@ -280,18 +346,24 @@ def search_all(query):
 
 
 def do_download(chat, title, artist, target=None):
-    send_text(chat, tr(chat, "downloading"))
-    call("sendChatAction", chat_id=chat, action="upload_voice")
+    st = send_text(chat, tr(chat, "downloading"))
+    smid = (st.get("result") or {}).get("message_id")
+    ok = False
     try:
+        call("sendChatAction", chat_id=chat, action="upload_voice")
         target = target or f"ytsearch1:{(artist + ' ' + title).strip()}"
         path = download(target)
         log("downloaded", path, os.path.getsize(path))
         r = send_audio(chat, path, title, artist)
-        if not r.get("ok"):
+        ok = bool(r.get("ok"))
+        if not ok:
             send_text(chat, "❌ " + str(r.get("description", "send failed")))
     except Exception as e:
         log("download EXC", repr(e))
         send_text(chat, f"{tr(chat, 'failed')}\n{str(e)[:200]}")
+    finally:
+        if smid:
+            call("deleteMessage", chat_id=chat, message_id=smid)
 
 
 def picker_markup(chat, key, page):
@@ -349,19 +421,12 @@ def show_lyrics(chat, key, idx, mid=None):
         send_text(chat, text, markup)
 
 
-def show_lang(chat, changed=False):
-    text = tr(chat, "changed") if changed else tr(chat, "choose")
-    markup = {"inline_keyboard": [
-        [{"text": "English", "callback_data": "lang:en"}],
-        [{"text": "አማርኛ", "callback_data": "lang:am"}],
-        [{"text": "Afaan Oromoo", "callback_data": "lang:om"}],
-    ]}
-    send_text(chat, text, markup=markup)
-
-
 def handle_text(chat, text):
     text = (text or "").strip()
     low = text.lower()
+    if not passes(chat):
+        show_join(chat)
+        return
     if text.startswith("/language") or text.startswith("/lang"):
         show_lang(chat, changed=True)
         return
@@ -374,10 +439,10 @@ def handle_text(chat, text):
         if not get_lang(chat):
             show_lang(chat)
         else:
-            send_text(chat, tr(chat, "welcome"))
+            send_text(chat, tr(chat, "howto"))
         return
     if text.startswith("/help"):
-        send_text(chat, tr(chat, "welcome") + "\n/language — change language")
+        send_text(chat, tr(chat, "howto"))
         return
     if not text:
         return
@@ -405,6 +470,20 @@ def handle_text(chat, text):
 
 
 def handle_callback(chat, data, mid=None):
+    if data == "chk":
+        m = is_member(chat)
+        if m:
+            send_text(chat, tr(chat, "verified"))
+            if not get_lang(chat):
+                show_lang(chat)
+            else:
+                send_text(chat, tr(chat, "howto"))
+        else:
+            send_text(chat, tr(chat, "not_joined"))
+        return
+    if not passes(chat):
+        show_join(chat)
+        return
     if data.startswith("lang:"):
         code = data.split(":", 1)[1]
         if code in ("en", "am", "om"):
@@ -413,6 +492,8 @@ def handle_callback(chat, data, mid=None):
             pend = PENDING_TEXT.pop(chat, None)
             if pend:
                 handle_text(chat, pend)
+            else:
+                send_text(chat, tr(chat, "howto"))
         return
     parts = data.split(":")
     kind = parts[0]
