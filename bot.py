@@ -1,4 +1,4 @@
-import os, re, json, time, subprocess, requests
+import os, re, json, time, subprocess, requests, hashlib
 
 TG = os.environ["TG"]
 API = f"https://api.telegram.org/bot{TG}"
@@ -6,6 +6,9 @@ PROXY = "socks5h://127.0.0.1:40000"
 COOKIES = "/tmp/c.txt" if os.path.exists("/tmp/c.txt") else None
 RUN_SECONDS = float(os.environ.get("RUN_SECONDS", "13680"))
 URL_RE = re.compile(r'https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?v=|shorts/|live/|embed/)|youtu\.be/)[\w\-=&%.?/]+')
+LRC_RE = re.compile(r'\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]')
+
+PENDING = {}
 
 
 def log(*a):
@@ -20,8 +23,11 @@ def call(method, **params):
         return {"ok": False, "description": str(e)}
 
 
-def send_text(chat, text):
-    r = call("sendMessage", chat_id=chat, text=text, disable_web_page_preview="true")
+def send_text(chat, text, markup=None):
+    params = {"chat_id": chat, "text": text[:4096], "disable_web_page_preview": "true"}
+    if markup:
+        params["reply_markup"] = json.dumps(markup)
+    r = call("sendMessage", **params)
     log("send_text", chat, r.get("ok"), r.get("description", ""))
     return r
 
@@ -44,12 +50,12 @@ def get_meta(url):
         return "", ""
 
 
-def download(url):
+def download(target):
     out = "/tmp/melka_dl.%(ext)s"
     for f in os.listdir("/tmp"):
         if f.startswith("melka_dl."):
             os.remove(os.path.join("/tmp", f))
-    r = subprocess.run(base_cmd() + ["-x", "--audio-format", "mp3", "--audio-quality", "192K", "-o", out, url],
+    r = subprocess.run(base_cmd() + ["-x", "--audio-format", "mp3", "--audio-quality", "192K", "-o", out, target],
                        capture_output=True, text=True, timeout=600)
     path = "/tmp/melka_dl.mp3"
     if not os.path.exists(path):
@@ -77,21 +83,35 @@ def send_audio(chat, path, title, artist):
     return r
 
 
-def handle(chat, text):
-    text = text or ""
-    m = URL_RE.search(text)
-    log("handle", chat, repr(text[:80]), "url=", bool(m))
-    if not m:
-        if "/start" in text or "/help" in text:
-            send_text(chat, "👋 Send me a YouTube link and I'll send the MP3 back (192k).")
-        return
-    url = m.group(0)
-    send_text(chat, "⬇️ Downloading your song…")
+def search_lyrics(query):
     try:
-        call("sendChatAction", chat_id=chat, action="upload_voice")
-        title, artist = get_meta(url)
-        log("meta", title, "|", artist)
-        path = download(url)
+        r = requests.get("https://lrclib.net/api/search", params={"q": query}, timeout=30,
+                         headers={"User-Agent": "melka-lyrics-bot/1.0 (github.com/timloki11)"})
+        items = r.json()
+    except Exception as e:
+        log("lrclib EXC", repr(e))
+        return None
+    if not isinstance(items, list):
+        return None
+    for it in items:
+        plain = it.get("plainLyrics") or ""
+        synced = it.get("syncedLyrics") or ""
+        if it.get("instrumental"):
+            continue
+        lyrics = plain.strip() or LRC_RE.sub("", synced).strip()
+        if lyrics:
+            return {"artist": (it.get("artistName") or "").strip(),
+                    "title": (it.get("trackName") or "").strip(),
+                    "lyrics": lyrics}
+    return None
+
+
+def do_download(chat, title, artist, target=None):
+    send_text(chat, "⬇️ Downloading your song…")
+    call("sendChatAction", chat_id=chat, action="upload_voice")
+    try:
+        target = target or f"ytsearch1:{(artist + ' ' + title).strip()}"
+        path = download(target)
         log("downloaded", path, os.path.getsize(path))
         r = send_audio(chat, path, title, artist)
         if not r.get("ok"):
@@ -99,6 +119,46 @@ def handle(chat, text):
     except Exception as e:
         log("download EXC", repr(e))
         send_text(chat, ("❌ Couldn't get that song.\n" + str(e))[:300])
+
+
+def handle_text(chat, text):
+    text = (text or "").strip()
+    m = URL_RE.search(text)
+    if m:
+        title, artist = get_meta(m.group(0))
+        do_download(chat, title, artist, target=m.group(0))
+        return
+    if text.startswith("/start") or text.startswith("/help"):
+        send_text(chat, "🎵 Send a song name to get lyrics + a Download button, "
+                        "or send a YouTube link to get the MP3 directly.")
+        return
+    if not text:
+        return
+    res = search_lyrics(text)
+    if res:
+        key = hashlib.md5(text.lower().encode()).hexdigest()[:10]
+        PENDING[key] = (res["artist"], res["title"])
+        header = f"🎵 {res['title']}" + (f" — {res['artist']}" if res["artist"] else "")
+        body = res["lyrics"]
+        maxlen = 4096 - len(header) - 40
+        if len(body) > maxlen:
+            body = body[:maxlen] + "\n…"
+        markup = {"inline_keyboard": [[{"text": "⬇️ Download Song", "callback_data": f"dl:{key}"}]]}
+        send_text(chat, f"{header}\n\n{body}", markup=markup)
+    else:
+        send_text(chat, f"No lyrics found for “{text}”. Downloading the song instead…")
+        do_download(chat, text, "", target=f"ytsearch1:{text}")
+
+
+def handle_callback(chat, data):
+    if data.startswith("dl:"):
+        key = data[3:]
+        pair = PENDING.get(key)
+        if not pair:
+            send_text(chat, "That button expired. Send the song name again.")
+            return
+        artist, title = pair
+        do_download(chat, title, artist)
 
 
 def main():
@@ -123,12 +183,12 @@ def main():
             if not msg:
                 continue
             chat = msg["chat"]["id"]
-            text = msg.get("text", "")
-            if cb:
-                call("answerCallbackQuery", callback_query_id=cb["id"])
-                text += " " + (cb.get("data") or "")
             try:
-                handle(chat, text)
+                if cb:
+                    call("answerCallbackQuery", callback_query_id=cb["id"])
+                    handle_callback(chat, cb.get("data") or "")
+                else:
+                    handle_text(chat, msg.get("text", ""))
             except Exception as e:
                 log("handle EXC", repr(e))
     log("done")
