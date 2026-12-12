@@ -1,0 +1,15 @@
+name: diag2
+on:
+  workflow_dispatch:
+jobs:
+  diag2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: check
+        env:
+          TG: ${{ secrets.TELEGRAM_TOKEN }}
+        run: |
+          pip install -q requests
+          python3 diag.py
