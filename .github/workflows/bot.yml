@@ -4,7 +4,7 @@ on:
   schedule:
     - cron: "0 */4 * * *"
 permissions:
-  contents: read
+  contents: write
   actions: write
 concurrency:
   group: melka-bot
@@ -36,4 +36,5 @@ jobs:
       - name: run
         env:
           TG: ${{ secrets.TELEGRAM_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 bot.py
