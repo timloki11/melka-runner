@@ -1,0 +1,28 @@
+name: ck6
+on:
+  workflow_dispatch:
+jobs:
+  ck6:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: deno
+        run: |
+          curl -fsSL https://deno.land/install.sh | sh -s -- -y >/dev/null 2>&1 || true
+          export PATH="$HOME/.deno/bin:$PATH"
+          deno --version
+          echo "$HOME/.deno/bin" >> $GITHUB_PATH
+      - name: download
+        run: |
+          export PATH="$HOME/.deno/bin:$PATH"
+          echo "${{ secrets.YT_COOKIES }}" | base64 -d | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/c.txt
+          pip install -q -U --pre "yt-dlp[default]" 2>&1 | tail -2
+          yt-dlp --version
+          sudo apt-get -qq update >/dev/null 2>&1; sudo apt-get -qq install -y ffmpeg >/dev/null 2>&1
+          T="https://www.youtube.com/watch?v=Ax4IuZjL2F8"
+          echo "=== formats"
+          timeout 150 yt-dlp --cookies /tmp/c.txt -F "$T" 2>&1 | grep -Ei "audio only|video only|m4a|webm|mp4|storyboard" | tail -12
+          echo "=== mp3"
+          time timeout 420 yt-dlp --cookies /tmp/c.txt -x --audio-format mp3 --audio-quality 192K -o "/tmp/%(id)s.%(ext)s" --no-warnings --no-playlist "$T" 2>&1 | tail -6
+          ls -la /tmp/*.mp3 2>/dev/null || echo "NO MP3"
+          ffprobe -v error -show_entries format=bit_rate,duration -of default=nw=1 /tmp/*.mp3 2>/dev/null || true
