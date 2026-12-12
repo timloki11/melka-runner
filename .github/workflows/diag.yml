@@ -1,0 +1,48 @@
+name: diag
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: check
+        env:
+          TG: ${{ secrets.TELEGRAM_TOKEN }}
+        run: |
+          pip install -q requests
+          python3 - <<'PY'
+import os, json, requests, sys
+tg = os.environ.get("TG","")
+print("token_len", len(tg), flush=True)
+api = f"https://api.telegram.org/bot{tg}"
+try:
+    r = requests.get(api+"/getMe", timeout=20).json()
+    print("getMe", json.dumps(r)[:200], flush=True)
+except Exception as e:
+    print("getMe EXC", repr(e), flush=True)
+try:
+    r = requests.get(api+"/getWebhookInfo", timeout=20).json()
+    print("webhook", json.dumps(r.get("result"))[:200], flush=True)
+except Exception as e:
+    print("wh EXC", repr(e), flush=True)
+try:
+    r = requests.post(api+"/deleteWebhook", data={"drop_pending_updates":"false"}, timeout=20).json()
+    print("delhook", json.dumps(r)[:200], flush=True)
+except Exception as e:
+    print("del EXC", repr(e), flush=True)
+try:
+    r = requests.get(api+"/getUpdates", params={"timeout":3}, timeout=20).json()
+    res = r.get("result", [])
+    print("updates", len(res), flush=True)
+    for u in res[-3:]:
+        m = u.get("message") or {}
+        print("  u", u.get("update_id"), (m.get("text") or "")[:60], flush=True)
+except Exception as e:
+    print("upd EXC", repr(e), flush=True)
+try:
+    r = requests.post(api+"/sendMessage", data={"chat_id":"2018174141","text":"diag: runner can reach Telegram"}, timeout=20).json()
+    print("send", r.get("ok"), r.get("description",""), flush=True)
+except Exception as e:
+    print("send EXC", repr(e), flush=True)
+PY
