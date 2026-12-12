@@ -1,0 +1,35 @@
+name: pot3
+on:
+  workflow_dispatch:
+jobs:
+  pot3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: build
+        run: |
+          git clone -q --depth 1 --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /tmp/bg || echo CLONE_FAIL
+          cd /tmp/bg/server
+          echo "--- npm ---"
+          npm ci --no-audit --no-fund 2>&1 | tail -6
+          echo "--- tsc ---"
+          npx tsc 2>&1 | tail -8
+          echo "--- build dir ---"
+          ls -la build 2>&1 | head -8
+          echo "--- node version ---"
+          node -v
+      - name: run
+        run: |
+          cd /tmp/bg/server
+          (node build/main.js --host 127.0.0.1 --port 4416 > /tmp/pot.log 2>&1 &) || echo START_FAIL
+          sleep 12
+          echo "--- ping ---"
+          curl -sS -m 10 -D - http://127.0.0.1:4416/ping 2>&1 | head -12
+          echo "--- log ---"
+          cat /tmp/pot.log | tail -15
+          pip install -q -U --pre "yt-dlp[default]" "bgutil-ytdlp-pot-provider==2.0.2" 2>&1 | tail -2
+          yt-dlp --version
+          yt-dlp --verbose --extractor-args "youtube:player_client=web" -f ba --no-warnings --print "%(format_id)s|%(ext)s|%(abr)s" "https://www.youtube.com/watch?v=Ax4IuZjL2F8" 2>&1 | grep -Ei "pot|bgutil|provider|ERROR|format_id|Sign in" | tail -20
