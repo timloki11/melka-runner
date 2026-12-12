@@ -1,0 +1,41 @@
+name: song
+on:
+  workflow_dispatch:
+    inputs:
+      chat_id: { required: true }
+      url: { required: true }
+      title: { required: false, default: "" }
+      artist: { required: false, default: "" }
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: setup
+        run: |
+          curl -fsSL https://deno.land/install.sh | sh -s -- -y >/dev/null 2>&1 || true
+          echo "$HOME/.deno/bin" >> $GITHUB_PATH
+          sudo apt-get -qq update >/dev/null 2>&1
+          sudo apt-get -qq install -y ffmpeg >/dev/null 2>&1
+          pip install -q -U --pre "yt-dlp[default]" 2>&1 | tail -1
+          echo "${{ secrets.YT_COOKIES }}" | base64 -d | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/c.txt
+          wc -l /tmp/c.txt
+      - name: download
+        env:
+          URL: ${{ github.event.inputs.url }}
+        run: |
+          export PATH="$HOME/.deno/bin:$PATH"
+          time timeout 600 yt-dlp --cookies /tmp/c.txt -x --audio-format mp3 --audio-quality 192K -o "/tmp/out.%(ext)s" --no-warnings --no-playlist "$URL" 2>&1 | tail -6
+          ls -la /tmp/out.mp3
+      - name: send
+        env:
+          TG: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT: ${{ github.event.inputs.chat_id }}
+          TITLE: ${{ github.event.inputs.title }}
+          ARTIST: ${{ github.event.inputs.artist }}
+        run: |
+          DUR=$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 /tmp/out.mp3 | cut -d. -f1)
+          [ -z "$TITLE" ] && TITLE="Full Song"
+          CAP="ðŸŽ§ $TITLE"
+          [ -n "$ARTIST" ] && CAP="$CAP â€” $ARTIST"
+          curl -sS -X POST "https://api.telegram.org/bot$TG/sendAudio" -F chat_id="$CHAT" -F audio=@/tmp/out.mp3 -F title="$TITLE" -F performer="$ARTIST" -F duration="$DUR" -F caption="$CAP" | python3 -c "import sys,json;d=json.load(sys.stdin);print('SENT ok' if d.get('ok') else d)"
