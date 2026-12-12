@@ -9,40 +9,43 @@ on:
 jobs:
   send:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
+      - name: warp
+        run: |
+          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+          sudo apt-get -qq update >/dev/null 2>&1
+          sudo apt-get -qq install -y cloudflare-warp >/dev/null 2>&1
+          warp-cli --accept-tos registration new || true
+          warp-cli --accept-tos mode proxy || true
+          warp-cli --accept-tos proxy port 40000 || true
+          warp-cli --accept-tos connect || true
+          sleep 15
+          warp-cli --accept-tos status || true
+          curl -sS -m 20 --proxy socks5h://127.0.0.1:40000 https://ifconfig.me; echo
       - name: setup
         run: |
           curl -fsSL https://deno.land/install.sh | sh -s -- -y >/dev/null 2>&1 || true
           echo "$HOME/.deno/bin" >> $GITHUB_PATH
-          git clone -q --depth 1 --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /tmp/bg 2>&1 | tail -2
-          cd /tmp/bg/server && npm ci --no-audit --no-fund >/dev/null 2>&1 && npx tsc >/dev/null 2>&1
-          ls /tmp/bg/server/build/main.js
-          sudo apt-get -qq update >/dev/null 2>&1
           sudo apt-get -qq install -y ffmpeg >/dev/null 2>&1
-          pip install -q -U --pre "yt-dlp[default]" "bgutil-ytdlp-pot-provider==2.0.2" 2>&1 | tail -1
-          echo "${{ secrets.YT_COOKIES }}" | base64 -d | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/c.txt
-          wc -l /tmp/c.txt
+          pip install -q -U --pre "yt-dlp[default]" 2>&1 | tail -1
+          echo "${{ secrets.YT_COOKIES }}" | base64 -d | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/c.txt 2>/dev/null || true
       - name: download
         env:
           URL: ${{ github.event.inputs.url }}
         run: |
           export PATH="$HOME/.deno/bin:$PATH"
-          yt-dlp --version; deno --version | head -1
-          (cd /tmp/bg/server && node build/main.js --host 127.0.0.1 --port 4416 >/tmp/pot.log 2>&1 &)
-          sleep 10
-          curl -sS -m 10 http://127.0.0.1:4416/ping; echo
+          yt-dlp --version
+          P="socks5h://127.0.0.1:40000"
           rm -f /tmp/out.mp3
           for attempt in 1 2 3; do
-            for cl in web mweb tv android web_safari; do
+            for cl in default web_safari tv ios mweb; do
               echo "=== attempt=$attempt client=$cl"
-              timeout 240 yt-dlp --cookies /tmp/c.txt --extractor-args "youtube:player_client=$cl" -f "ba/b" -x --audio-format mp3 --audio-quality 192K -o "/tmp/out.%(ext)s" --no-warnings --no-playlist "$URL" 2>&1 | tail -2
+              timeout 240 yt-dlp --proxy "$P" --cookies /tmp/c.txt --extractor-args "youtube:player_client=$cl" -f "ba/b" -x --audio-format mp3 --audio-quality 192K -o "/tmp/out.%(ext)s" --no-warnings --no-playlist "$URL" 2>&1 | tail -2
               if [ -f /tmp/out.mp3 ]; then echo "GOT MP3 via $cl"; break 2; fi
             done
-            echo "--- cooldown"; sleep 15
+            echo "--- cooldown"; sleep 10
           done
           ls -la /tmp/out.mp3 || { echo "ALL ATTEMPTS FAILED"; exit 3; }
       - name: send
