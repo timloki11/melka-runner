@@ -9,15 +9,21 @@ on:
 jobs:
   send:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: setup
         run: |
           curl -fsSL https://deno.land/install.sh | sh -s -- -y >/dev/null 2>&1 || true
           echo "$HOME/.deno/bin" >> $GITHUB_PATH
+          git clone -q --depth 1 --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /tmp/bg 2>&1 | tail -2
+          cd /tmp/bg/server && npm ci --no-audit --no-fund >/dev/null 2>&1 && npx tsc >/dev/null 2>&1
+          ls /tmp/bg/server/build/main.js
           sudo apt-get -qq update >/dev/null 2>&1
           sudo apt-get -qq install -y ffmpeg >/dev/null 2>&1
-          pip install -q -U --pre "yt-dlp[default]" 2>&1 | tail -1
+          pip install -q -U --pre "yt-dlp[default]" "bgutil-ytdlp-pot-provider==2.0.2" 2>&1 | tail -1
           echo "${{ secrets.YT_COOKIES }}" | base64 -d | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/c.txt
           wc -l /tmp/c.txt
       - name: download
@@ -25,15 +31,18 @@ jobs:
           URL: ${{ github.event.inputs.url }}
         run: |
           export PATH="$HOME/.deno/bin:$PATH"
-          yt-dlp --version
+          yt-dlp --version; deno --version | head -1
+          (cd /tmp/bg/server && node build/main.js --host 127.0.0.1 --port 4416 >/tmp/pot.log 2>&1 &)
+          sleep 10
+          curl -sS -m 10 http://127.0.0.1:4416/ping; echo
           rm -f /tmp/out.mp3
-          for attempt in 1 2 3 4; do
-            for cl in default web_safari ios mweb web; do
+          for attempt in 1 2 3; do
+            for cl in web mweb tv android web_safari; do
               echo "=== attempt=$attempt client=$cl"
-              timeout 240 yt-dlp --cookies /tmp/c.txt --extractor-args "youtube:player_client=$cl" -f "ba/b" -x --audio-format mp3 --audio-quality 192K -o "/tmp/out.%(ext)s" --no-warnings --no-playlist "$URL" 2>&1 | tail -3
+              timeout 240 yt-dlp --cookies /tmp/c.txt --extractor-args "youtube:player_client=$cl" -f "ba/b" -x --audio-format mp3 --audio-quality 192K -o "/tmp/out.%(ext)s" --no-warnings --no-playlist "$URL" 2>&1 | tail -2
               if [ -f /tmp/out.mp3 ]; then echo "GOT MP3 via $cl"; break 2; fi
             done
-            echo "--- cooling down"; sleep 20
+            echo "--- cooldown"; sleep 15
           done
           ls -la /tmp/out.mp3 || { echo "ALL ATTEMPTS FAILED"; exit 3; }
       - name: send
