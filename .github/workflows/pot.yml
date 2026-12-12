@@ -1,0 +1,38 @@
+name: pot
+on:
+  workflow_dispatch:
+jobs:
+  pot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: provider
+        run: |
+          git clone -q --depth 1 --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /tmp/bg
+          cd /tmp/bg/server
+          npm ci --no-audit --no-fund >/dev/null 2>&1
+          npx tsc >/dev/null 2>&1
+          nohup node build/main.js --host 127.0.0.1 --port 4416 > /tmp/pot.log 2>&1 &
+          sleep 4
+          echo "ping:"; curl -s -m 5 http://127.0.0.1:4416/ping; echo
+          tail -5 /tmp/pot.log
+      - name: ytdlp-pot
+        run: |
+          python3 -m pip install -q -U "yt-dlp[default]" "bgutil-ytdlp-pot-provider==2.0.2" 2>&1 | tail -2
+          yt-dlp --version
+          URL="https://www.youtube.com/watch?v=Ax4IuZjL2F8"
+          for c in web tv ios; do
+            echo "=== client=$c pot"
+            timeout 150 yt-dlp --extractor-args "youtube:player_client=$c" -f ba --no-warnings --print "%(format_id)s|%(ext)s|%(abr)s|%(title)s" "$URL" 2>&1 | tail -5
+          done
+      - name: mp3
+        run: |
+          sudo apt-get -qq update >/dev/null 2>&1
+          sudo apt-get -qq install -y ffmpeg >/dev/null 2>&1
+          cd /tmp
+          echo "=== full mp3 download"
+          time timeout 420 yt-dlp -x --audio-format mp3 --audio-quality 192K --extractor-args "youtube:player_client=web" -o "/tmp/%(id)s.%(ext)s" --no-warnings --no-playlist "https://www.youtube.com/watch?v=Ax4IuZjL2F8" 2>&1 | tail -8
+          ls -la /tmp/*.mp3 2>/dev/null || echo "NO MP3"
