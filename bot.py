@@ -16,6 +16,7 @@ SUPPORT = "💬 Support: @tim_melka"
 LANGS = {}
 RESULTS = {}
 PENDING_TEXT = {}
+CACHE = {}
 
 TXT = {
     "en": {
@@ -148,6 +149,36 @@ def set_lang(chat, code):
     save_langs()
 
 
+def load_cache():
+    try:
+        with open("cache.json", "r", encoding="utf-8") as f:
+            CACHE.update(json.load(f))
+    except Exception:
+        pass
+
+
+def save_cache():
+    try:
+        with open("cache.json", "w", encoding="utf-8") as f:
+            json.dump(CACHE, f, ensure_ascii=False)
+    except Exception:
+        pass
+    if not GH_TOKEN:
+        return
+    api = f"https://api.github.com/repos/{REPO}/contents/cache.json"
+    hdr = {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}
+    try:
+        cur = requests.get(api, headers=hdr, timeout=20).json()
+        sha = cur.get("sha") if isinstance(cur, dict) else None
+        content = base64.b64encode(json.dumps(CACHE, ensure_ascii=False).encode()).decode()
+        body = {"message": "cache", "content": content, "branch": "main"}
+        if sha:
+            body["sha"] = sha
+        requests.put(api, headers=hdr, json=body, timeout=20)
+    except Exception as e:
+        log("save_cache EXC", repr(e))
+
+
 def call(method, **params):
     try:
         return requests.post(f"{API}/{method}", data=params, timeout=75).json()
@@ -251,17 +282,34 @@ def get_meta(url):
         return "", ""
 
 
-def download(target):
+def _try_dl(target, use_proxy):
     out = "/tmp/melka_dl.%(ext)s"
     for f in os.listdir("/tmp"):
         if f.startswith("melka_dl."):
             os.remove(os.path.join("/tmp", f))
-    r = subprocess.run(base_cmd() + ["-x", "--audio-format", "mp3", "--audio-quality", "192K", "-o", out, target],
-                       capture_output=True, text=True, timeout=600)
+    cmd = ["yt-dlp", "--no-warnings", "--no-playlist"]
+    if use_proxy:
+        cmd += ["--proxy", PROXY]
+    if COOKIES:
+        cmd += ["--cookies", COOKIES]
+    cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "192K", "-o", out, target]
+    subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     path = "/tmp/melka_dl.mp3"
-    if not os.path.exists(path):
-        raise RuntimeError((r.stderr or r.stdout or "download failed")[-300:])
-    return path
+    return path if os.path.exists(path) else None
+
+
+def download(target):
+    err = ""
+    for use_proxy in (True, False, True):
+        try:
+            p = _try_dl(target, use_proxy)
+            if p:
+                return p
+            err = "no output"
+        except Exception as e:
+            err = repr(e)
+        time.sleep(2)
+    raise RuntimeError("download failed: " + err)
 
 
 def send_audio(chat, path, title, artist):
@@ -345,18 +393,52 @@ def search_all(query):
     return items
 
 
+def ckey(artist, title, target):
+    m = re.search(r'youtu\.be/([\w-]{6,})', target or '')
+    if m:
+        return "v:" + m.group(1)
+    return "q:" + norm((artist or "") + " " + (title or ""))
+
+
+def send_audio_fileid(chat, fid, title, artist):
+    data = {"chat_id": chat, "audio": fid, "title": title or "Full Song"}
+    cap = f"🎧 {title}" if title else "🎧 Full Song"
+    if artist:
+        cap += f" — {artist}"
+        data["performer"] = artist
+    data["caption"] = with_support(cap)
+    try:
+        return requests.post(f"{API}/sendAudio", data=data, timeout=120).json()
+    except Exception as e:
+        log("fileid EXC", repr(e))
+        return {"ok": False}
+
+
 def do_download(chat, title, artist, target=None):
+    target = target or f"ytsearch1:{(artist + ' ' + title).strip()}"
+    key = ckey(artist, title, target)
+    fid = CACHE.get(key)
+    if fid:
+        call("sendChatAction", chat_id=chat, action="upload_voice")
+        r = send_audio_fileid(chat, fid, title, artist)
+        log("cache send", chat, r.get("ok"))
+        if r.get("ok"):
+            return
+        CACHE.pop(key, None)
     st = send_text(chat, tr(chat, "downloading"))
     smid = (st.get("result") or {}).get("message_id")
-    ok = False
     try:
         call("sendChatAction", chat_id=chat, action="upload_voice")
-        target = target or f"ytsearch1:{(artist + ' ' + title).strip()}"
         path = download(target)
         log("downloaded", path, os.path.getsize(path))
         r = send_audio(chat, path, title, artist)
-        ok = bool(r.get("ok"))
-        if not ok:
+        if r.get("ok"):
+            try:
+                CACHE[key] = r["result"]["audio"]["file_id"]
+                save_cache()
+            except Exception:
+                pass
+        else:
             send_text(chat, "❌ " + str(r.get("description", "send failed")))
     except Exception as e:
         log("download EXC", repr(e))
@@ -517,6 +599,7 @@ def handle_callback(chat, data, mid=None):
 
 def main():
     load_langs()
+    load_cache()
     deadline = time.time() + RUN_SECONDS
     offset = 0
     log("start", time.strftime("%H:%M:%S"), "run_seconds", RUN_SECONDS, "users", len(LANGS))
