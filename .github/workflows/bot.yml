@@ -36,4 +36,5 @@ jobs:
       - name: run
         env:
           TG: ${{ secrets.TELEGRAM_TOKEN }}
+          RUN_SECONDS: "300"
         run: python3 bot.py
