@@ -25,8 +25,17 @@ jobs:
           URL: ${{ github.event.inputs.url }}
         run: |
           export PATH="$HOME/.deno/bin:$PATH"
-          time timeout 600 yt-dlp --cookies /tmp/c.txt -x --audio-format mp3 --audio-quality 192K -o "/tmp/out.%(ext)s" --no-warnings --no-playlist "$URL" 2>&1 | tail -6
-          ls -la /tmp/out.mp3
+          yt-dlp --version
+          rm -f /tmp/out.mp3
+          for attempt in 1 2 3 4; do
+            for cl in default web_safari ios mweb web; do
+              echo "=== attempt=$attempt client=$cl"
+              timeout 240 yt-dlp --cookies /tmp/c.txt --extractor-args "youtube:player_client=$cl" -f "ba/b" -x --audio-format mp3 --audio-quality 192K -o "/tmp/out.%(ext)s" --no-warnings --no-playlist "$URL" 2>&1 | tail -3
+              if [ -f /tmp/out.mp3 ]; then echo "GOT MP3 via $cl"; break 2; fi
+            done
+            echo "--- cooling down"; sleep 20
+          done
+          ls -la /tmp/out.mp3 || { echo "ALL ATTEMPTS FAILED"; exit 3; }
       - name: send
         env:
           TG: ${{ secrets.TELEGRAM_TOKEN }}
