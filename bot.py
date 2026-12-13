@@ -1,4 +1,5 @@
-import os, re, json, time, subprocess, requests, hashlib, base64
+import os, re, json, time, subprocess, requests, hashlib, base64, difflib
+from html import unescape as hunesc
 
 TG = os.environ["TG"]
 API = f"https://api.telegram.org/bot{TG}"
@@ -17,6 +18,8 @@ LANGS = {}
 RESULTS = {}
 PENDING_TEXT = {}
 CACHE = {}
+LYR_CACHE = {}
+UA = "melka-lyrics-bot/1.0 (github.com/timloki11)"
 
 TXT = {
     "en": {
@@ -27,6 +30,7 @@ TXT = {
                   "• Send a YouTube link → MP3 directly\n"
                   "• /language → change language"),
         "searching": "🔎 Searching…",
+        "lyr_fetch": "🔎 Looking for lyrics…",
         "found": "🎵 {n} songs — page {p}/{q}. Tap one:",
         "downloading": "⬇️ Downloading your song…",
         "no_results": "No results for “{q}”. Downloading directly…",
@@ -53,6 +57,7 @@ TXT = {
                   "• የYouTube ሊንክ ይላኩ → በቀጥታ MP3\n"
                   "• /language → ቋንቋ ይቀይሩ"),
         "searching": "🔎 በመፈለግ ላይ…",
+        "lyr_fetch": "🔎 ግጥም በመፈለግ ላይ…",
         "found": "🎵 {n} ዘፈኖች — ገጽ {p}/{q}። አንዱን ይምረጡ፦",
         "downloading": "⬇️ ዘፈንዎን በማውረድ ላይ…",
         "no_results": "“{q}” ምንም አልተገኘም። በቀጥታ በማውረድ ላይ…",
@@ -79,6 +84,7 @@ TXT = {
                   "• Liinkii YouTube ergaa → MP3 kallattiin\n"
                   "• /language → afaan jijjiiri"),
         "searching": "🔎 Barbaadaa jira…",
+        "lyr_fetch": "🔎 Barruu barbaadaa jira…",
         "found": "🎵 Faarfannawwan {n} — fuula {p}/{q}. Tokko filadhaa:",
         "downloading": "⬇️ Faarfannaa keessan buufachaa jira…",
         "no_results": "“{q}” hin argamne. Kallattiin buufachaa jira…",
@@ -262,13 +268,307 @@ def fmt_dur(s):
 
 
 def norm(t):
-    return re.sub(r'[^a-z0-9]', '', (t or '').lower())
+    return re.sub(r'[^a-z0-9\u1200-\u137F]', '', (t or '').lower())
+
+
+NOISE_RE = re.compile(
+    r'\b(official|officiel|video|audio|lyrics?|lyrical|lyric\s*video|hd|4k|8k|hq|m/?v|music|'
+    r'song|songs|new|full|remix|prod|by|topic|visuali[sz]er|exclusive|premiere|clip|live|cover|'
+    r'version|edit|feat|ft|remaster(?:ed)?|mp3|mp4|m4a|wav|download|ethiopian|ethiopia|amharic|'
+    r'oromo|oromoo|tigray|tigrinya|somalia|eritrea|album|playlist|video\s*song)\b', re.I)
+
+
+def norm(t):
+    return re.sub(r'[^a-z0-9\u1200-\u137F]', '', (t or '').lower())
+
+
+def strip_noise(t):
+    t = re.sub(r'[\(\[\{][^\)\]\}]*[\)\]\}]', ' ', t or '')
+    t = re.sub(r'\b(?:ft|feat|featuring)\.?\s+.*$', ' ', t, flags=re.I)
+    t = re.sub(r'\.(mp3|mp4|m4a|wav)\b', ' ', t, flags=re.I)
+    t = re.sub(r'[_/|\\]+', ' - ', t)
+    t = NOISE_RE.sub(' ', t)
+    t = re.sub(r'\b(19|20)\d{2}\b', ' ', t)
+    t = re.sub(r'\s*\.\s*', ' ', t)
+    t = re.sub(r'\s+', ' ', t)
+    return t.strip(' -–—.,:;!"\'')
 
 
 def clean_title(t):
-    t = re.sub(r'[\(\[][^\)\]]*[\)\]]', '', t or '')
-    t = re.sub(r'\b(official|video|audio|lyrics|lyric|hd|4k|hq|m\/v|music)\b', '', t, flags=re.I)
-    return re.sub(r'\s+', ' ', t).strip(' -|')
+    return strip_noise(t)
+
+
+STOP = {"the", "a", "an", "and", "of", "in", "on", "for", "to", "my", "me", "you", "i",
+        "na", "fi", "ke", "is", "it", "be", "with", "at", "no", "that", "this"}
+
+
+def toks(t):
+    return {w for w in re.findall(r'[a-z0-9\u1200-\u137F]+', (t or '').lower())
+            if w not in STOP and len(w) > 1}
+
+
+def sim(a, b):
+    A, B = toks(a), toks(b)
+    if not A or not B:
+        return 0.0
+    hit = 0
+    for x in A:
+        for y in B:
+            if x == y or (len(x) >= 4 and len(y) >= 4 and (x.startswith(y) or y.startswith(x))):
+                hit += 1
+                break
+    return hit / max(1, min(len(A), len(B)))
+
+
+def ratio(a, b):
+    try:
+        return difflib.SequenceMatcher(None, norm(a), norm(b)).ratio()
+    except Exception:
+        return 0.0
+
+
+def match_score(query, title, artist=""):
+    s = sim(query, f"{title} {artist}")
+    r = ratio(query, f"{title} {artist}")
+    return max(s, 0.55 * s + 0.45 * r)
+
+
+def variants(raw, artist=""):
+    """generate candidate lyric-search queries from a messy title"""
+    out = []
+    base = strip_noise(raw) or (raw or "")
+
+    def add(s):
+        s = re.sub(r'\s+', ' ', s or '').strip(' -–—|:,;')
+        if len(s) < 3 or not norm(s):
+            return
+        if s.lower() not in [o.lower() for o in out]:
+            out.append(s)
+
+    if artist:
+        add(f"{artist} {base}")
+    add(base)
+    parts = [p.strip() for p in re.split(r'\s*[-–—|/]\s*', base) if p.strip()]
+    if artist:
+        for p in parts:
+            add(f"{artist} {p}")
+    for i in range(len(parts)):
+        for j in range(len(parts)):
+            if i != j:
+                add(f"{parts[i]} {parts[j]}")
+    for p in parts:
+        add(p)
+    w = base.split()
+    if len(w) >= 3:
+        add(" ".join(w[:3]))
+        add(" ".join(w[:2]))
+    return out[:8]
+
+
+def anchor_names(raw, artist=""):
+    """candidate artist names to anchor an artist-only lyric search"""
+    names = []
+    if artist:
+        names.append(artist)
+    base = strip_noise(raw) or (raw or "")
+    parts = [p.strip() for p in re.split(r'\s*[-–—|/]\s*', base) if p.strip()]
+    cands = parts if len(parts) > 1 else [base]
+    for c in cands:
+        w = c.split()
+        if len(w) >= 2:
+            names.append(" ".join(w[:2]))
+        if len(w) >= 3:
+            names.append(" ".join(w[:3]))
+        names.append(c)
+    out = []
+    for n in names:
+        n = n.strip()
+        if len(n) >= 4 and n.lower() not in [o.lower() for o in out]:
+            out.append(n)
+    return out[:4]
+
+
+def artist_tracks(raw, artist=""):
+    """LRCLIB tracks by a guessed artist (works when title has junk words)"""
+    res = []
+    for a in anchor_names(raw, artist):
+        for it in lrclib_query(a):
+            if sim(a, it["artist"]) >= 0.7 or (artist and sim(a, it["artist"]) >= 0.7):
+                res.append(it)
+    return res
+
+
+def lrclib_query(q):
+    try:
+        r = requests.get("https://lrclib.net/api/search", params={"q": q}, timeout=12,
+                         headers={"User-Agent": UA})
+        items = r.json()
+    except Exception as e:
+        log("lrclib EXC", repr(e))
+        return []
+    if not isinstance(items, list):
+        return []
+    out = []
+    for it in items:
+        if it.get("instrumental"):
+            continue
+        plain = (it.get("plainLyrics") or "").strip()
+        synced = it.get("syncedLyrics") or ""
+        lyrics = plain or LRC_RE.sub("", synced).strip()
+        title = (it.get("trackName") or "").strip()
+        artist = (it.get("artistName") or "").replace(" - Topic", "").strip()
+        if not title:
+            continue
+        out.append({"title": title, "artist": artist, "lyrics": lyrics,
+                    "dur": it.get("duration") or 0, "yturl": ""})
+    return out
+
+
+def lyrics_ovh(artist, title):
+    try:
+        r = requests.get(f"https://api.lyrics.ovh/v1/{requests.utils.quote(artist)}/"
+                         f"{requests.utils.quote(title)}", timeout=12, headers={"User-Agent": UA})
+        j = r.json()
+        t = (j.get("lyrics") or "").strip()
+        return t if len(t) > 60 else ""
+    except Exception:
+        return ""
+
+
+def lyrist(artist, title):
+    try:
+        r = requests.get(f"https://lyrist.vercel.app/api/{requests.utils.quote(title)}/"
+                         f"{requests.utils.quote(artist)}", timeout=12, headers={"User-Agent": UA})
+        j = r.json()
+        t = (j.get("lyrics") or "").strip()
+        return t if len(t) > 60 else ""
+    except Exception:
+        return ""
+
+
+def genius_lyrics(q):
+    try:
+        r = requests.get("https://genius.com/api/search/multi", params={"q": q, "per_page": 5},
+                         timeout=12, headers={"User-Agent": UA})
+        secs = (r.json().get("response") or {}).get("sections") or []
+    except Exception as e:
+        log("genius search EXC", repr(e))
+        return None
+    hits = []
+    for s in secs:
+        if s.get("type") not in ("song", "top_hit"):
+            continue
+        for h in s.get("hits") or []:
+            res = h.get("result") or {}
+            if res.get("_type") != "song":
+                continue
+            if res.get("url") and res.get("lyrics_state") == "complete":
+                hits.append(res)
+    for res in hits[:3]:
+        artist = ((res.get("primary_artist") or {}).get("name") or "").strip()
+        title = (res.get("title") or "").strip()
+        if match_score(q, title, artist) < 0.5:
+            continue
+        try:
+            page = requests.get(res["url"], timeout=15, headers={"User-Agent": UA}).text
+        except Exception:
+            continue
+        blocks = re.findall(r'data-lyrics-container="true"[^>]*>(.*?)</div>', page, re.S)
+        if not blocks:
+            blocks = re.findall(r'class="Lyrics__Container[^"]*"[^>]*>(.*?)</div>', page, re.S)
+        txt = "\n".join(blocks)
+        txt = re.sub(r'<br\s*/?>', '\n', txt)
+        txt = re.sub(r'<[^>]+>', '', txt)
+        txt = hunesc(txt)
+        txt = re.sub(r'\n{3,}', '\n\n', txt).strip()
+        if len(txt) > 60:
+            return title or q, artist, txt
+    return None
+
+
+def resolve_lyrics(raw, artist=""):
+    """try every provider with many query shapes; return best item or None"""
+    ck = norm(raw) + "|" + norm(artist)
+    if ck in LYR_CACHE:
+        return LYR_CACHE[ck]
+    deadline = time.time() + 22
+    best = None
+
+    def consider(pool, q):
+        nonlocal best
+        for it in pool:
+            if not it.get("lyrics"):
+                continue
+            s = match_score(q, it["title"], it["artist"])
+            if best is None or s > best["score"]:
+                best = dict(it, score=s, src="lrclib")
+
+    if artist:
+        consider(artist_tracks(raw, artist), f"{artist} {strip_noise(raw)}")
+    if not best or best["score"] < 0.75:
+        for q in variants(raw, artist)[:3]:
+            if time.time() > deadline:
+                break
+            consider(lrclib_query(q), q)
+            if best and best["score"] >= 0.8:
+                break
+    if not best or best["score"] < 0.5:
+        base = strip_noise(raw) or (raw or "")
+        parts = [p.strip() for p in re.split(r'\s*[-–—|/]\s*', base) if p.strip()]
+        pairs = []
+        if artist:
+            pairs.append((artist, base))
+        for i in range(len(parts)):
+            for j in range(len(parts)):
+                if i != j:
+                    pairs.append((parts[i], parts[j]))
+        w = base.split()
+        if len(w) >= 3:
+            pairs.append((" ".join(w[:2]), " ".join(w[2:])))
+        for a, t in pairs[:4]:
+            if not a or not t or time.time() > deadline:
+                continue
+            got = lyrics_ovh(a, t) or lyrist(a, t)
+            if got:
+                if not best or best["score"] < 0.5:
+                    best = {"title": t, "artist": a, "lyrics": got, "dur": 0,
+                            "yturl": "", "score": 0.45, "src": "ovh"}
+                break
+    if not best and time.time() < deadline:
+        for q in variants(raw, artist)[:2]:
+            g = genius_lyrics(q)
+            if g:
+                best = {"title": g[0], "artist": g[1], "lyrics": g[2], "dur": 0,
+                        "yturl": "", "score": 0.4, "src": "genius"}
+                break
+    if best and best.get("score", 0) < 0.4:
+        best = None
+    if len(LYR_CACHE) > 400:
+        LYR_CACHE.clear()
+    LYR_CACHE[ck] = best
+    log("resolve", repr(raw)[:60], "->", (best or {}).get("src"), round((best or {}).get("score", 0), 2))
+    return best
+
+
+def search_lyrics(query):
+    out, seen = [], set()
+
+    def add(items):
+        for it in items:
+            k = norm(it["title"])
+            if not k or k in seen:
+                continue
+            seen.add(k)
+            out.append(it)
+
+    add(artist_tracks(query))
+    for q in variants(query)[:2]:
+        add(lrclib_query(q))
+    for it in out:
+        it["_s"] = match_score(query, it["title"], it["artist"])
+    out.sort(key=lambda x: -x["_s"])
+    keep = [it for it in out if it["_s"] >= 0.45]
+    return keep or out[:20]
 
 
 def get_meta(url):
@@ -332,35 +632,6 @@ def send_audio(chat, path, title, artist):
     return r
 
 
-def search_lyrics(query):
-    try:
-        r = requests.get("https://lrclib.net/api/search", params={"q": query}, timeout=30,
-                         headers={"User-Agent": "melka-lyrics-bot/1.0 (github.com/timloki11)"})
-        items = r.json()
-    except Exception as e:
-        log("lrclib EXC", repr(e))
-        return []
-    if not isinstance(items, list):
-        return []
-    out, seen = [], set()
-    for it in items:
-        if it.get("instrumental"):
-            continue
-        plain = (it.get("plainLyrics") or "").strip()
-        synced = it.get("syncedLyrics") or ""
-        lyrics = plain or LRC_RE.sub("", synced).strip()
-        title = (it.get("trackName") or "").strip()
-        artist = (it.get("artistName") or "").replace(" - Topic", "").strip()
-        if not title:
-            continue
-        k = norm(title)
-        if k in seen:
-            continue
-        seen.add(k)
-        out.append({"title": title, "artist": artist, "lyrics": lyrics, "dur": it.get("duration") or 0, "yturl": ""})
-    return out
-
-
 def yt_search(query, n=25):
     try:
         r = subprocess.run(base_cmd() + ["--flat-playlist", "--print", "%(title)s\t%(id)s", f"ytsearch{n}:{query}"],
@@ -389,7 +660,8 @@ def search_all(query):
         if not k or k in seen or len(ct) < 2:
             continue
         seen.add(k)
-        items.append({"title": ct, "artist": "", "lyrics": "", "dur": 0, "yturl": f"https://youtu.be/{vid}"})
+        items.append({"title": ct, "artist": "", "lyrics": "", "dur": 0,
+                      "yturl": f"https://youtu.be/{vid}", "raw": raw})
     return items
 
 
@@ -487,6 +759,17 @@ def show_lyrics(chat, key, idx, mid=None):
         send_text(chat, tr(chat, "expired"))
         return
     it = items[idx]
+    if not it["lyrics"].strip() and not it.get("tried"):
+        it["tried"] = True
+        if mid:
+            edit_text(chat, mid, tr(chat, "lyr_fetch"))
+        hit = resolve_lyrics(it.get("raw") or f"{it['title']} {it['artist']}".strip(),
+                             it.get("artist") or "")
+        if hit and hit.get("lyrics"):
+            it["lyrics"] = hit["lyrics"]
+            if not it.get("artist") and hit.get("artist"):
+                it["artist"] = hit["artist"]
+            log("lyrics", hit.get("src"), "for", repr(it["title"])[:50])
     header = f"🎵 {it['title']}" + (f" — {it['artist']}" if it["artist"] else "")
     body = it["lyrics"].strip() or tr(chat, "no_lyrics")
     maxlen = 4096 - len(header) - 60 - len(SUPPORT)
