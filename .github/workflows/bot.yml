@@ -2,7 +2,7 @@ name: bot
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 */4 * * *"
+    - cron: "0 */2 * * *"
 permissions:
   contents: write
   actions: write
@@ -15,6 +15,9 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+      - name: mark
+        id: mark
+        run: echo "t0=$(date +%s)" >> "$GITHUB_OUTPUT"
       - name: warp
         run: |
           curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
@@ -38,3 +41,20 @@ jobs:
           TG: ${{ secrets.TELEGRAM_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 bot.py
+      - name: chain
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          t0="${{ steps.mark.outputs.t0 }}"
+          [ -z "$t0" ] && { echo "no start mark, skip"; exit 0; }
+          el=$(( $(date +%s) - t0 ))
+          echo "elapsed ${el}s"
+          if [ "$el" -lt 1200 ]; then echo "run too short (crash loop guard), no chain"; exit 0; fi
+          code=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "User-Agent: melka" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/bot.yml/dispatches" \
+            -d '{"ref":"main"}')
+          echo "chain dispatch http=$code"
