@@ -33,9 +33,13 @@ jobs:
           curl -sS -m 20 --proxy socks5h://127.0.0.1:40000 https://ifconfig.me; echo
       - name: setup
         run: |
+          curl -fsSL https://deno.land/install.sh | sh -s -- -y >/dev/null 2>&1 || true
+          echo "$HOME/.deno/bin" >> "$GITHUB_PATH"
           sudo apt-get -qq install -y ffmpeg >/dev/null 2>&1
           pip install -q -U --pre "yt-dlp[default]" requests 2>&1 | tail -1
           echo "${{ secrets.YT_COOKIES }}" | base64 -d | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/c.txt 2>/dev/null || true
+          export PATH="$HOME/.deno/bin:$PATH"
+          yt-dlp --version; deno --version | head -1
       - name: run
         env:
           TG: ${{ secrets.TELEGRAM_TOKEN }}
