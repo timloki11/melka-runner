@@ -32,12 +32,4 @@ jobs:
         run: |
           export PATH="$HOME/.deno/bin:$PATH"
           yt-dlp --version
-          python3 -c "
-import os, bot, traceback
-try:
-    p = bot.download('ytsearch1:teddy afro tewodros')
-    print('GOT', p, os.path.getsize(p))
-except Exception as e:
-    traceback.print_exc()
-    raise SystemExit(1)
-"
+          python3 test_dl.py
