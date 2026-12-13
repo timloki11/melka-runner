@@ -20,6 +20,9 @@ PENDING_TEXT = {}
 CACHE = {}
 LYR_CACHE = {}
 UA = "melka-lyrics-bot/1.0 (github.com/timloki11)"
+DENO_BIN = os.path.expanduser("~/.deno/bin")
+if os.path.isdir(DENO_BIN) and DENO_BIN not in os.environ.get("PATH", ""):
+    os.environ["PATH"] = DENO_BIN + os.pathsep + os.environ.get("PATH", "")
 
 TXT = {
     "en": {
@@ -582,34 +585,51 @@ def get_meta(url):
         return "", ""
 
 
-def _try_dl(target, use_proxy):
+def _try_dl(target, use_proxy, client="default", use_cookies=True):
     out = "/tmp/melka_dl.%(ext)s"
     for f in os.listdir("/tmp"):
         if f.startswith("melka_dl."):
             os.remove(os.path.join("/tmp", f))
-    cmd = ["yt-dlp", "--no-warnings", "--no-playlist"]
+    cmd = ["yt-dlp", "--no-warnings", "--no-playlist", "--no-mtime",
+           "--socket-timeout", "20", "--retries", "3", "--fragment-retries", "3",
+           "-f", "ba/b"]
     if use_proxy:
         cmd += ["--proxy", PROXY]
-    if COOKIES:
+    if COOKIES and use_cookies:
         cmd += ["--cookies", COOKIES]
+    if "youtube" in target or target.startswith("ytsearch"):
+        cmd += ["--extractor-args", f"youtube:player_client={client}"]
     cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "192K", "-o", out, target]
-    subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     path = "/tmp/melka_dl.mp3"
-    return path if os.path.exists(path) else None
+    if os.path.exists(path) and os.path.getsize(path) > 50000:
+        return path
+    tail = (r.stderr or r.stdout or "").strip().splitlines()
+    log("dl fail", client, "proxy" if use_proxy else "direct", "ck" if use_cookies else "nock",
+        "|", " / ".join(tail[-2:])[:220])
+    return None
+
+
+CLIENTS = ("default", "web_safari", "tv", "ios", "mweb")
 
 
 def download(target):
     err = ""
-    for use_proxy in (True, False, True):
-        try:
-            p = _try_dl(target, use_proxy)
-            if p:
-                return p
-            err = "no output"
-        except Exception as e:
-            err = repr(e)
-        time.sleep(2)
-    raise RuntimeError("download failed: " + err)
+    for client in CLIENTS:
+        for use_proxy, use_ck in ((True, True), (True, False), (False, True)):
+            if not use_ck and not COOKIES:
+                continue
+            try:
+                p = _try_dl(target, use_proxy, client, use_ck)
+                if p:
+                    log("dl ok", client, "proxy" if use_proxy else "direct")
+                    return p
+                err = f"{client}/{'proxy' if use_proxy else 'direct'}"
+            except Exception as e:
+                err = repr(e)
+                log("dl EXC", client, repr(e)[:160])
+            time.sleep(2)
+    raise RuntimeError("all attempts failed (" + err + ")")
 
 
 def send_audio(chat, path, title, artist):
@@ -714,7 +734,7 @@ def do_download(chat, title, artist, target=None):
             send_text(chat, "❌ " + str(r.get("description", "send failed")))
     except Exception as e:
         log("download EXC", repr(e))
-        send_text(chat, f"{tr(chat, 'failed')}\n{str(e)[:200]}")
+        send_text(chat, tr(chat, "failed"))
     finally:
         if smid:
             call("deleteMessage", chat_id=chat, message_id=smid)
