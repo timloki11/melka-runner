@@ -515,6 +515,13 @@ def _yt_json(url, proxy, cookies):
         return None
 
 
+ETH_RE = re.compile(r'[\u1200-\u137F]')
+
+
+def eth_count(t):
+    return len(ETH_RE.findall(t or ""))
+
+
 def _lyrics_like(t):
     if not t or len(t) < 120:
         return False
@@ -525,7 +532,7 @@ def _lyrics_like(t):
     return len([l for l in t.splitlines() if l.strip()]) >= 4
 
 
-def yt_lyrics(url):
+def yt_lyrics(url, expect_eth=None):
     """lyrics posted in the video description or top comments"""
     data = None
     for proxy, ck in ((True, True), (True, False), (False, True)):
@@ -539,25 +546,58 @@ def yt_lyrics(url):
         return None
     title = (data.get("title") or "").strip()
     artist = (data.get("uploader") or data.get("channel") or "").replace(" - Topic", "").strip()
+    desc = (data.get("description") or "").strip()
+    texts = [(c.get("text") or "") for c in (data.get("comments") or [])]
+    if expect_eth is None:
+        expect_eth = eth_count(" ".join([title, desc] + texts)) >= 30
     best = None
     for c in data.get("comments") or []:
         t = (c.get("text") or "").strip()
         if not _lyrics_like(t):
             continue
+        eth = eth_count(t)
+        if expect_eth and eth < 40:
+            continue
+        if not expect_eth and eth > len(t) * 0.3 and len(t) > 200:
+            continue
         lines = len([l for l in t.splitlines() if l.strip()])
-        eth = len(re.findall(r'[\u1200-\u137F]', t))
-        score = lines * 3 + min(len(t), 4000) / 80 + eth / 40 + min(c.get("like_count") or 0, 300) / 60
+        score = lines * 3 + min(len(t), 4000) / 80 + min(eth, 2000) / 30 + min(c.get("like_count") or 0, 300) / 60
         if best is None or score > best[0]:
             best = (score, t)
     if best:
-        log("yt-comments lyrics", repr(title)[:50], "len", len(best[1]))
+        log("yt-comments lyrics", repr(title)[:50], "len", len(best[1]), "eth", eth_count(best[1]))
         return {"title": title, "artist": artist, "lyrics": best[1], "dur": 0,
                 "yturl": url, "score": 0.85, "src": "yt-comments"}
-    desc = (data.get("description") or "").strip()
-    if desc and len(desc) >= 250 and len([l for l in desc.splitlines() if l.strip()]) >= 8:
-        log("yt-desc lyrics", repr(title)[:50], "len", len(desc))
-        return {"title": title, "artist": artist, "lyrics": desc, "dur": 0,
-                "yturl": url, "score": 0.8, "src": "yt-desc"}
+    if desc and len([l for l in desc.splitlines() if l.strip()]) >= 8:
+        ok = (eth_count(desc) >= 40) if expect_eth else True
+        if ok and len(desc) >= 250:
+            log("yt-desc lyrics", repr(title)[:50], "len", len(desc))
+            return {"title": title, "artist": artist, "lyrics": desc, "dur": 0,
+                    "yturl": url, "score": 0.8, "src": "yt-desc"}
+    return None
+
+
+def yt_lyrics_search(raw, skip_url="", budget=55):
+    """look for a dedicated lyrics video of the same song and read its comments"""
+    base = strip_noise(raw) or (raw or "")
+    end = time.time() + budget
+    seen = set()
+    for q in (f"{base} lyrics", f"{base} amharic lyrics", f"{base} ግጥም"):
+        if time.time() > end:
+            break
+        for title, vid in yt_search(q, 6):
+            if time.time() > end:
+                break
+            u = "https://youtu.be/" + vid
+            if u == skip_url or u in seen:
+                continue
+            seen.add(u)
+            if len(seen) > 4:
+                break
+            hit = yt_lyrics(u)
+            if hit:
+                log("yt-lyrics-video hit", repr(title)[:50])
+                return hit
     return None
 
 
@@ -569,7 +609,7 @@ def resolve_lyrics(raw, artist="", url="", force_yt=False):
     deadline = time.time() + 25
     best = None
     if force_yt and url:
-        hit = yt_lyrics(url)
+        hit = yt_lyrics(url) or yt_lyrics_search(raw, url)
         if hit:
             best = hit
 
@@ -597,6 +637,12 @@ def resolve_lyrics(raw, artist="", url="", force_yt=False):
         hit = yt_lyrics(url)
         if hit:
             best = hit
+        else:
+            hit = yt_lyrics_search(raw, url)
+            if hit:
+                best = hit
+    if best and best.get("src") == "lrclib" and not trusted:
+        best = None
     if not best or best["score"] < 0.5:
         base = strip_noise(raw) or (raw or "")
         parts = [p.strip() for p in re.split(r'\s*[-–—|/]\s*', base) if p.strip()]
