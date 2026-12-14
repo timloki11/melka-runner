@@ -10,6 +10,7 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "timloki11/melka-runner")
 GH_TOKEN = os.environ.get("GH_TOKEN", "")
 CHANNEL = "@Melka_Store"
 CHANNEL_URL = "https://t.me/Melka_Store"
+CHANNEL_ID = -1002162470314
 URL_RE = re.compile(r'https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?v=|shorts/|live/|embed/)|youtu\.be/)[\w\-=&%.?/]+')
 LRC_RE = re.compile(r'\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]')
 PER_PAGE = 12
@@ -17,6 +18,7 @@ SUPPORT = "💬 Support: @tim_melka"
 LANGS = {}
 RESULTS = {}
 PENDING_TEXT = {}
+JOIN_MSG = {}
 CACHE = {}
 LYR_CACHE = {}
 UA = "melka-lyrics-bot/1.0 (github.com/timloki11)"
@@ -52,6 +54,11 @@ TXT = {
         "check_btn": "✅ Check",
         "not_joined": "❌ You haven't joined yet. Join the channel and tap ✅ Check.",
         "verified": "✅ Verified! Welcome.",
+        "joined": "✅ Thank you for joining! Welcome 🎉\nSend a song name, an artist name, or a YouTube link.",
+        "left": "📢 You left the channel. Join again to keep using the bot.",
+        "lang_btn": "🌐 Change Language",
+        "restart_btn": "🔄 Restart Bot",
+        "restarted": "🔄 Bot restarted.",
     },
     "am": {
         "choose": "🌐 ቋንቋ ይምረጡ / Choose language / Afaan filadhaa",
@@ -80,6 +87,11 @@ TXT = {
         "check_btn": "✅ አረጋግጥ",
         "not_joined": "❌ ገና አልተቀላቀሉም። ይቀላቀሉ እና ✅ አረጋግጥ ይጫኑ።",
         "verified": "✅ ተረጋግጧል! እንኳን ደህና መጡ።",
+        "joined": "✅ ስለተቀላቀሉ እናመሰግናለን! እንኳን ደህና መጡ 🎉\nየዘፈን ስም፣ የዘፈን ባለቤት ወይም የYouTube ሊንክ ይላኩ።",
+        "left": "📢 ከቻናሉ ወጥተዋል። ቦቱን ለመጠቀም እንደገና ይቀላቀሉ።",
+        "lang_btn": "🌐 ቋንቋ ቀይር",
+        "restart_btn": "🔄 ቦት እንደገና ጀምር",
+        "restarted": "🔄 ቦቱ እንደገና ተጀምሯል።",
     },
     "om": {
         "choose": "🌐 Afaan filadhaa / Choose language / ቋንቋ ይምረጡ",
@@ -108,6 +120,11 @@ TXT = {
         "check_btn": "✅ Mirkaneessi",
         "not_joined": "❌ Amma hin seenne. Seeniitii ✅ Mirkaneessi tuqi.",
         "verified": "✅ Mirkaneefame! Baga nagaan dhuftan.",
+        "joined": "✅ Saba seenaaniif galatoomaa! Baga nagaan dhuftan 🎉\nMaqaa faarfannaa, maqaa weellisaa yookaan liinkii YouTube ergaa.",
+        "left": "📢 Chaanaala keessaa baateetta. Bot kana fayyadamuuf irra deebi'ii seeni.",
+        "lang_btn": "🌐 Afaan jijjiiri",
+        "restart_btn": "🔄 Bot irra deebi'i",
+        "restarted": "🔄 Bot irra deebi'ee jalqabeera.",
     },
 }
 
@@ -240,21 +257,50 @@ def passes(chat):
     return m
 
 
+def delete_msg(chat, mid):
+    if not mid:
+        return
+    try:
+        call("deleteMessage", chat_id=chat, message_id=mid)
+    except Exception as e:
+        log("del EXC", repr(e)[:120])
+
+
+def menu_markup(chat):
+    return {"inline_keyboard": [
+        [{"text": tr(chat, "lang_btn"), "callback_data": "lg"}],
+        [{"text": tr(chat, "restart_btn"), "callback_data": "rst"}],
+    ]}
+
+
+def show_welcome(chat, mid=None):
+    text = tr(chat, "howto")
+    mk = menu_markup(chat)
+    if mid and edit_text(chat, mid, text, mk).get("ok"):
+        return
+    send_text(chat, text, mk)
+
+
 def show_join(chat):
     markup = {"inline_keyboard": [
         [{"text": tr(chat, "join_btn"), "url": CHANNEL_URL}],
         [{"text": tr(chat, "check_btn"), "callback_data": "chk"}],
     ]}
-    send_text(chat, tr(chat, "join"), markup)
+    r = send_text(chat, tr(chat, "join"), markup)
+    mid = (r.get("result") or {}).get("message_id")
+    if mid:
+        JOIN_MSG[chat] = mid
 
 
-def show_lang(chat, changed=False):
+def show_lang(chat, changed=False, mid=None):
     text = tr(chat, "changed") if changed else tr(chat, "choose")
     markup = {"inline_keyboard": [
         [{"text": "English", "callback_data": "lang:en"}],
         [{"text": "አማርኛ", "callback_data": "lang:am"}],
         [{"text": "Afaan Oromoo", "callback_data": "lang:om"}],
     ]}
+    if mid and edit_text(chat, mid, text, markup).get("ok"):
+        return
     send_text(chat, text, markup=markup)
 
 
@@ -1010,10 +1056,10 @@ def handle_text(chat, text):
         if not get_lang(chat):
             show_lang(chat)
         else:
-            send_text(chat, tr(chat, "howto"))
+            show_welcome(chat)
         return
     if text.startswith("/help"):
-        send_text(chat, tr(chat, "howto"))
+        show_welcome(chat)
         return
     if not text:
         return
@@ -1044,13 +1090,33 @@ def handle_callback(chat, data, mid=None):
     if data == "chk":
         m = is_member(chat)
         if m:
-            send_text(chat, tr(chat, "verified"))
+            old = JOIN_MSG.pop(chat, None)
+            delete_msg(chat, mid)
+            if old and old != mid:
+                delete_msg(chat, old)
+            send_text(chat, tr(chat, "joined"))
             if not get_lang(chat):
                 show_lang(chat)
             else:
-                send_text(chat, tr(chat, "howto"))
+                show_welcome(chat)
         else:
             send_text(chat, tr(chat, "not_joined"))
+        return
+    if data == "lg":
+        show_lang(chat, changed=True, mid=mid)
+        return
+    if data == "rst":
+        PENDING_TEXT.pop(chat, None)
+        if not passes(chat):
+            delete_msg(chat, mid)
+            show_join(chat)
+            return
+        delete_msg(chat, mid)
+        send_text(chat, tr(chat, "restarted"))
+        if not get_lang(chat):
+            show_lang(chat)
+        else:
+            show_welcome(chat)
         return
     if not passes(chat):
         show_join(chat)
@@ -1059,12 +1125,12 @@ def handle_callback(chat, data, mid=None):
         code = data.split(":", 1)[1]
         if code in ("en", "am", "om"):
             set_lang(chat, code)
-            send_text(chat, tr(chat, "lang_set"))
+            delete_msg(chat, mid)
             pend = PENDING_TEXT.pop(chat, None)
             if pend:
                 handle_text(chat, pend)
             else:
-                send_text(chat, tr(chat, "howto"))
+                show_welcome(chat)
         return
     parts = data.split(":")
     kind = parts[0]
@@ -1088,6 +1154,38 @@ def handle_callback(chat, data, mid=None):
         do_download(chat, it["title"], it["artist"], target=target)
 
 
+def handle_chat_member(cm):
+    ch = cm.get("chat") or {}
+    uname = (ch.get("username") or "").lower()
+    if ch.get("id") != CHANNEL_ID and uname != CHANNEL.lstrip("@").lower():
+        return
+    user = ((cm.get("new_chat_member") or {}).get("user") or {})
+    uid = user.get("id")
+    if not uid or user.get("is_bot"):
+        return
+    old = (cm.get("old_chat_member") or {}).get("status")
+    new = (cm.get("new_chat_member") or {}).get("status")
+    inside = ("creator", "administrator", "member", "restricted")
+    if new in inside and old not in inside:
+        log("join event", uid, old, "->", new)
+        delete_msg(uid, JOIN_MSG.pop(uid, None))
+        send_text(uid, tr(uid, "joined"))
+        if get_lang(uid):
+            show_welcome(uid)
+        else:
+            show_lang(uid)
+    elif old in inside and new in ("left", "kicked"):
+        log("leave event", uid, old, "->", new)
+        markup = {"inline_keyboard": [
+            [{"text": tr(uid, "join_btn"), "url": CHANNEL_URL}],
+            [{"text": tr(uid, "check_btn"), "callback_data": "chk"}],
+        ]}
+        r = send_text(uid, tr(uid, "left"), markup)
+        mid = (r.get("result") or {}).get("message_id")
+        if mid:
+            JOIN_MSG[uid] = mid
+
+
 def main():
     load_langs()
     load_cache()
@@ -1100,13 +1198,20 @@ def main():
         try:
             r = requests.get(f"{API}/getUpdates", params={
                 "timeout": 50, "offset": offset,
-                "allowed_updates": json.dumps(["message", "callback_query"])}, timeout=70).json()
+                "allowed_updates": json.dumps(["message", "callback_query", "chat_member"])}, timeout=70).json()
         except Exception as e:
             log("poll EXC", repr(e))
             time.sleep(3)
             continue
         for u in r.get("result", []):
             offset = u["update_id"] + 1
+            cm = u.get("chat_member")
+            if cm:
+                try:
+                    handle_chat_member(cm)
+                except Exception as e:
+                    log("member EXC", repr(e))
+                continue
             cb = u.get("callback_query")
             msg = (cb or {}).get("message") or u.get("message")
             if not msg:
