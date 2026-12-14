@@ -657,14 +657,29 @@ def search_lyrics(query):
 
 
 def get_meta(url):
-    try:
-        r = subprocess.run(base_cmd() + ["--print", "%(title)s\t%(uploader)s", "--skip-download", url],
-                           capture_output=True, text=True, timeout=120)
-        parts = (r.stdout.strip().split("\t") + ["", ""])[:2]
-        return parts[0].strip(), parts[1].strip()
-    except Exception as e:
-        log("meta EXC", repr(e))
-        return "", ""
+    for client in ("default", "web_safari", "tv", "ios"):
+        for proxy, ck in ((True, True), (True, False), (False, False)):
+            if ck and not COOKIES:
+                continue
+            cmd = ["yt-dlp", "--print", "%(title)s\t%(uploader)s", "--skip-download",
+                   "--no-warnings", "--extractor-args", f"youtube:player_client={client}"]
+            if proxy:
+                cmd += ["--proxy", PROXY]
+            if ck:
+                cmd += ["--cookies", COOKIES]
+            cmd.append(url)
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+            except Exception as e:
+                log("meta EXC", repr(e)[:120])
+                continue
+            out = r.stdout.strip()
+            if "\t" in out:
+                parts = (out.split("\t") + ["", ""])[:2]
+                return parts[0].strip(), parts[1].strip()
+            tail = (r.stderr or "").strip().splitlines()
+            log("meta fail", client, (tail[-1] if tail else "")[:150])
+    return "", ""
 
 
 def _try_dl(target, use_proxy, client="default", use_cookies=True):
@@ -735,19 +750,39 @@ def send_audio(chat, path, title, artist):
 
 
 def yt_search(query, n=25):
-    try:
-        r = subprocess.run(base_cmd() + ["--flat-playlist", "--print", "%(title)s\t%(id)s", f"ytsearch{n}:{query}"],
-                           capture_output=True, text=True, timeout=150)
+    attempts = []
+    for client in ("default", "web_safari", "tv", "ios"):
+        attempts.append((client, True, True))
+        attempts.append((client, True, False))
+    attempts.append(("default", False, False))
+    for client, proxy, ck in attempts:
+        if ck and not COOKIES:
+            continue
+        cmd = ["yt-dlp", "--flat-playlist", "--no-warnings", "--no-playlist",
+               "--print", "%(title)s\t%(id)s", f"ytsearch{n}:{query}",
+               "--extractor-args", f"youtube:player_client={client}"]
+        if proxy:
+            cmd += ["--proxy", PROXY]
+        if ck:
+            cmd += ["--cookies", COOKIES]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        except Exception as e:
+            log("yt_search EXC", repr(e)[:120])
+            continue
         out = []
         for line in r.stdout.strip().splitlines():
             if "\t" in line:
                 t, i = line.split("\t", 1)
                 if i.strip():
                     out.append((t.strip(), i.strip()))
-        return out
-    except Exception as e:
-        log("yt_search EXC", repr(e))
-        return []
+        if out:
+            if client != "default" or not proxy or not ck:
+                log("yt_search ok", client, "proxy" if proxy else "direct", "ck" if ck else "nock")
+            return out
+        tail = (r.stderr or "").strip().splitlines()
+        log("yt_search fail", client, "proxy" if proxy else "direct", (tail[-1] if tail else "")[:150])
+    return []
 
 
 def search_all(query):
