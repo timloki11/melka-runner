@@ -19,6 +19,7 @@ LANGS = {}
 RESULTS = {}
 PENDING_TEXT = {}
 JOIN_MSG = {}
+JOIN_SENT = {}
 CACHE = {}
 LYR_CACHE = {}
 UA = "melka-lyrics-bot/1.0 (github.com/timloki11)"
@@ -49,7 +50,7 @@ TXT = {
         "failed": "❌ Couldn't get that song.",
         "lang_set": "✅ Language set to English.",
         "changed": "🌐 Pick a new language:",
-        "join": "📢 Join our channel to use the bot, then tap ✅ Check.\nቻናላችንን ይቀላቀሉ ከዚያ ✅ Check ይጫኑ።\nChaanaala keenya seeniitii ✅ Check tuqi.",
+        "join": "📢 Join our channel to use the bot. You'll be verified automatically.\nቦቱን ለመጠቀም ቻናላችንን ይቀላቀሉ። በራስ-ሰር ይረጋገጣል።\nBot kana fayyadamuuf chaanaala keenya seenaa. Ofumaan mirkanaa'a.",
         "join_btn": "📢 Join Channel",
         "check_btn": "✅ Check",
         "not_joined": "❌ You haven't joined yet. Join the channel and tap ✅ Check.",
@@ -82,7 +83,7 @@ TXT = {
         "failed": "❌ ያንን ዘፈን ማግኘት አልተቻለም።",
         "lang_set": "✅ ቋንቋ ወደ አማርኛ ተቀይሯል።",
         "changed": "🌐 አዲስ ቋንቋ ይምረጡ፦",
-        "join": "📢 ቦቱን ለመጠቀም ቻናላችንን ይቀላቀሉ፣ ከዚያ ✅ Check ይጫኑ።\nJoin our channel then tap ✅ Check.",
+        "join": "📢 ቦቱን ለመጠቀም ቻናላችንን ይቀላቀሉ። በራስ-ሰር ይረጋገጣል።\nJoin our channel to use the bot. You'll be verified automatically.",
         "join_btn": "📢 ቻናል ይቀላቀሉ",
         "check_btn": "✅ አረጋግጥ",
         "not_joined": "❌ ገና አልተቀላቀሉም። ይቀላቀሉ እና ✅ አረጋግጥ ይጫኑ።",
@@ -115,7 +116,7 @@ TXT = {
         "failed": "❌ Faarfannaa sana argachuu hin dandeenye.",
         "lang_set": "✅ Afaan Afaan Oromootti jijjiirameera.",
         "changed": "🌐 Afaan haaraa filadhaa:",
-        "join": "📢 Bot kana fayyadamuuf chaanaala keenya seenaa, sana booda ✅ Check tuqi.\nJoin our channel then tap ✅ Check.",
+        "join": "📢 Bot kana fayyadamuuf chaanaala keenya seenaa. Ofumaan mirkanaa'a.\nJoin our channel to use the bot. You'll be verified automatically.",
         "join_btn": "📢 Chaanaala seeni",
         "check_btn": "✅ Mirkaneessi",
         "not_joined": "❌ Amma hin seenne. Seeniitii ✅ Mirkaneessi tuqi.",
@@ -282,9 +283,12 @@ def show_welcome(chat, mid=None):
 
 
 def show_join(chat):
+    now = time.time()
+    if now - JOIN_SENT.get(chat, 0) < 60:
+        return
+    JOIN_SENT[chat] = now
     markup = {"inline_keyboard": [
         [{"text": tr(chat, "join_btn"), "url": CHANNEL_URL}],
-        [{"text": tr(chat, "check_btn"), "callback_data": "chk"}],
     ]}
     r = send_text(chat, tr(chat, "join"), markup)
     mid = (r.get("result") or {}).get("message_id")
@@ -1168,6 +1172,7 @@ def handle_chat_member(cm):
     inside = ("creator", "administrator", "member", "restricted")
     if new in inside and old not in inside:
         log("join event", uid, old, "->", new)
+        JOIN_SENT.pop(uid, None)
         delete_msg(uid, JOIN_MSG.pop(uid, None))
         send_text(uid, tr(uid, "joined"))
         if get_lang(uid):
@@ -1178,7 +1183,6 @@ def handle_chat_member(cm):
         log("leave event", uid, old, "->", new)
         markup = {"inline_keyboard": [
             [{"text": tr(uid, "join_btn"), "url": CHANNEL_URL}],
-            [{"text": tr(uid, "check_btn"), "callback_data": "chk"}],
         ]}
         r = send_text(uid, tr(uid, "left"), markup)
         mid = (r.get("result") or {}).get("message_id")
