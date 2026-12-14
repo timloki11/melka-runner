@@ -578,7 +578,7 @@ def resolve_lyrics(raw, artist="", url="", force_yt=False):
         for it in pool:
             if not it.get("lyrics"):
                 continue
-            s = match_score(q, it["title"], it["artist"])
+            s = match_score(raw, it["title"], it["artist"])
             if best is None or s > best["score"]:
                 best = dict(it, score=s, src="lrclib")
 
@@ -591,8 +591,8 @@ def resolve_lyrics(raw, artist="", url="", force_yt=False):
             consider(lrclib_query(q), q)
             if best and best["score"] >= 0.8:
                 break
-    trusted = bool(best) and (best["score"] >= 0.9 or
-                              (sim(raw, best["title"]) > 0 and best["score"] >= 0.5))
+    tover = sim(raw, best["title"]) if best else 0.0
+    trusted = bool(best) and (tover >= 0.6 or (best["score"] >= 0.9 and tover > 0))
     if url and not trusted:
         hit = yt_lyrics(url)
         if hit:
