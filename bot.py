@@ -557,7 +557,7 @@ def yt_lyrics(url, expect_eth=None):
     """lyrics posted in the video description or top comments"""
     data = None
     end = time.time() + 120
-    for client in ("default", "tv", "ios"):
+    for client in ("default", "android_vr", "web_embedded", "mweb"):
         for proxy, ck in ((True, True), (True, False), (False, False)):
             if ck and not COOKIES:
                 continue
@@ -722,7 +722,7 @@ def search_lyrics(query):
 
 
 def get_meta(url):
-    for client in ("default", "web_safari", "tv", "ios"):
+    for client in ("default", "android_vr", "web_embedded", "tv_embedded", "mweb"):
         for proxy, ck in ((True, True), (True, False), (False, False)):
             if ck and not COOKIES:
                 continue
@@ -772,13 +772,13 @@ def _try_dl(target, use_proxy, client="default", use_cookies=True):
     return None
 
 
-CLIENTS = ("default", "web_safari", "tv", "ios", "mweb")
+CLIENTS = ("default", "android_vr", "web_embedded", "tv_embedded", "tv_simply", "mweb")
 
 
 def download(target):
     err = ""
     for client in CLIENTS:
-        for use_proxy, use_ck in ((True, True), (True, False), (False, True)):
+        for use_proxy, use_ck in ((True, True), (True, False), (False, False)):
             if not use_ck and not COOKIES:
                 continue
             try:
@@ -816,7 +816,7 @@ def send_audio(chat, path, title, artist):
 
 def yt_search(query, n=25):
     attempts = []
-    for client in ("default", "web_safari", "tv", "ios"):
+    for client in ("default", "android_vr", "web_embedded", "tv_embedded", "tv_simply", "mweb"):
         attempts.append((client, True, True))
         attempts.append((client, True, False))
     attempts.append(("default", False, False))
