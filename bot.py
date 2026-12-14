@@ -34,6 +34,7 @@ TXT = {
                   "• /language → change language"),
         "searching": "🔎 Searching…",
         "lyr_fetch": "🔎 Looking for lyrics…",
+        "yt_btn": "🔄 Lyrics from video comments",
         "found": "🎵 {n} songs — page {p}/{q}. Tap one:",
         "downloading": "⬇️ Downloading your song…",
         "no_results": "No results for “{q}”. Downloading directly…",
@@ -61,6 +62,7 @@ TXT = {
                   "• /language → ቋንቋ ይቀይሩ"),
         "searching": "🔎 በመፈለግ ላይ…",
         "lyr_fetch": "🔎 ግጥም በመፈለግ ላይ…",
+        "yt_btn": "🔄 ከቪዲዮ አስተያየቶች ግጥም",
         "found": "🎵 {n} ዘፈኖች — ገጽ {p}/{q}። አንዱን ይምረጡ፦",
         "downloading": "⬇️ ዘፈንዎን በማውረድ ላይ…",
         "no_results": "“{q}” ምንም አልተገኘም። በቀጥታ በማውረድ ላይ…",
@@ -88,6 +90,7 @@ TXT = {
                   "• /language → afaan jijjiiri"),
         "searching": "🔎 Barbaadaa jira…",
         "lyr_fetch": "🔎 Barruu barbaadaa jira…",
+        "yt_btn": "🔄 Barruu yaalii viidiyoo irraa",
         "found": "🎵 Faarfannawwan {n} — fuula {p}/{q}. Tokko filadhaa:",
         "downloading": "⬇️ Faarfannaa keessan buufachaa jira…",
         "no_results": "“{q}” hin argamne. Kallattiin buufachaa jira…",
@@ -489,13 +492,86 @@ def genius_lyrics(q):
     return None
 
 
-def resolve_lyrics(raw, artist=""):
+def _yt_json(url, proxy, cookies):
+    cmd = ["yt-dlp", "-J", "--skip-download", "--no-warnings",
+           "--extractor-args", "youtube:max_comments=60,all,0;comment_sort=top"]
+    if proxy:
+        cmd += ["--proxy", PROXY]
+    if COOKIES and cookies:
+        cmd += ["--cookies", COOKIES]
+    cmd.append(url)
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    except Exception as e:
+        log("ytinfo EXC", repr(e)[:120])
+        return None
+    if not r.stdout.strip().startswith("{"):
+        tail = (r.stderr or "").strip().splitlines()
+        log("ytinfo fail", "proxy" if proxy else "direct", (tail[-1] if tail else "")[:160])
+        return None
+    try:
+        return json.loads(r.stdout)
+    except Exception:
+        return None
+
+
+def _lyrics_like(t):
+    if not t or len(t) < 120:
+        return False
+    low = t.lower()
+    if any(b in low for b in ("http://", "https://", "subscribe", "telegram", "t.me/",
+                              "instagram.com", "follow us", "click here", "whatsapp")):
+        return False
+    return len([l for l in t.splitlines() if l.strip()]) >= 4
+
+
+def yt_lyrics(url):
+    """lyrics posted in the video description or top comments"""
+    data = None
+    for proxy, ck in ((True, True), (True, False), (False, True)):
+        if ck is False and not COOKIES:
+            continue
+        data = _yt_json(url, proxy, ck)
+        if data:
+            break
+        time.sleep(2)
+    if not data:
+        return None
+    title = (data.get("title") or "").strip()
+    artist = (data.get("uploader") or data.get("channel") or "").replace(" - Topic", "").strip()
+    best = None
+    for c in data.get("comments") or []:
+        t = (c.get("text") or "").strip()
+        if not _lyrics_like(t):
+            continue
+        lines = len([l for l in t.splitlines() if l.strip()])
+        eth = len(re.findall(r'[\u1200-\u137F]', t))
+        score = lines * 3 + min(len(t), 4000) / 80 + eth / 40 + min(c.get("like_count") or 0, 300) / 60
+        if best is None or score > best[0]:
+            best = (score, t)
+    if best:
+        log("yt-comments lyrics", repr(title)[:50], "len", len(best[1]))
+        return {"title": title, "artist": artist, "lyrics": best[1], "dur": 0,
+                "yturl": url, "score": 0.85, "src": "yt-comments"}
+    desc = (data.get("description") or "").strip()
+    if desc and len(desc) >= 250 and len([l for l in desc.splitlines() if l.strip()]) >= 8:
+        log("yt-desc lyrics", repr(title)[:50], "len", len(desc))
+        return {"title": title, "artist": artist, "lyrics": desc, "dur": 0,
+                "yturl": url, "score": 0.8, "src": "yt-desc"}
+    return None
+
+
+def resolve_lyrics(raw, artist="", url="", force_yt=False):
     """try every provider with many query shapes; return best item or None"""
-    ck = norm(raw) + "|" + norm(artist)
+    ck = norm(raw) + "|" + norm(artist) + "|" + norm((url or "")[-11:]) + ("|f" if force_yt else "")
     if ck in LYR_CACHE:
         return LYR_CACHE[ck]
-    deadline = time.time() + 22
+    deadline = time.time() + 25
     best = None
+    if force_yt and url:
+        hit = yt_lyrics(url)
+        if hit:
+            best = hit
 
     def consider(pool, q):
         nonlocal best
@@ -506,15 +582,21 @@ def resolve_lyrics(raw, artist=""):
             if best is None or s > best["score"]:
                 best = dict(it, score=s, src="lrclib")
 
-    if artist:
+    if artist and not (force_yt and best):
         consider(artist_tracks(raw, artist), f"{artist} {strip_noise(raw)}")
-    if not best or best["score"] < 0.75:
+    if (not best or best["score"] < 0.75) and not (force_yt and best):
         for q in variants(raw, artist)[:3]:
             if time.time() > deadline:
                 break
             consider(lrclib_query(q), q)
             if best and best["score"] >= 0.8:
                 break
+    trusted = bool(best) and (best["score"] >= 0.9 or
+                              (sim(raw, best["title"]) > 0 and best["score"] >= 0.5))
+    if url and not trusted:
+        hit = yt_lyrics(url)
+        if hit:
+            best = hit
     if not best or best["score"] < 0.5:
         base = strip_noise(raw) or (raw or "")
         parts = [p.strip() for p in re.split(r'\s*[-–—|/]\s*', base) if p.strip()]
@@ -773,18 +855,21 @@ def show_picker(chat, key, page, mid=None):
         send_text(chat, text, markup)
 
 
-def show_lyrics(chat, key, idx, mid=None):
+def show_lyrics(chat, key, idx, mid=None, force=False):
     items = RESULTS.get(key, [])
     if idx >= len(items):
         send_text(chat, tr(chat, "expired"))
         return
     it = items[idx]
+    if force:
+        it["lyrics"] = ""
+        it["tried"] = False
     if not it["lyrics"].strip() and not it.get("tried"):
         it["tried"] = True
         if mid:
             edit_text(chat, mid, tr(chat, "lyr_fetch"))
         hit = resolve_lyrics(it.get("raw") or f"{it['title']} {it['artist']}".strip(),
-                             it.get("artist") or "")
+                             it.get("artist") or "", it.get("yturl") or "", force)
         if hit and hit.get("lyrics"):
             it["lyrics"] = hit["lyrics"]
             if not it.get("artist") and hit.get("artist"):
@@ -796,10 +881,11 @@ def show_lyrics(chat, key, idx, mid=None):
     if len(body) > maxlen:
         body = body[:maxlen] + "\n…"
     back_page = idx // PER_PAGE
-    markup = {"inline_keyboard": [
-        [{"text": tr(chat, "download_btn"), "callback_data": f"d:{key}:{idx}"}],
-        [{"text": tr(chat, "back_btn"), "callback_data": f"p:{key}:{back_page}"}],
-    ]}
+    rows = [[{"text": tr(chat, "download_btn"), "callback_data": f"d:{key}:{idx}"}]]
+    if it.get("yturl") and not it["lyrics"].strip():
+        rows.append([{"text": tr(chat, "yt_btn"), "callback_data": f"r:{key}:{idx}"}])
+    rows.append([{"text": tr(chat, "back_btn"), "callback_data": f"p:{key}:{back_page}"}])
+    markup = {"inline_keyboard": rows}
     text = f"{header}\n\n{body}"
     r = edit_text(chat, mid, text, markup) if mid else send_text(chat, text, markup)
     if mid and not r.get("ok"):
@@ -890,6 +976,8 @@ def handle_callback(chat, data, mid=None):
         show_picker(chat, key, idx, mid=mid)
     elif kind == "s":
         show_lyrics(chat, key, idx, mid=mid)
+    elif kind == "r":
+        show_lyrics(chat, key, idx, mid=mid, force=True)
     elif kind == "d":
         items = RESULTS.get(key, [])
         if idx >= len(items):
