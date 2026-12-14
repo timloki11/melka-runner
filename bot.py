@@ -493,7 +493,7 @@ def genius_lyrics(q):
 
 
 def _yt_json(url, proxy, cookies):
-    cmd = ["yt-dlp", "-J", "--skip-download", "--no-warnings",
+    cmd = ["yt-dlp", "-J", "--skip-download", "--no-warnings", "--write-comments",
            "--extractor-args", "youtube:max_comments=60,all,0;comment_sort=top"]
     if proxy:
         cmd += ["--proxy", PROXY]
