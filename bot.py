@@ -492,9 +492,9 @@ def genius_lyrics(q):
     return None
 
 
-def _yt_json(url, proxy, cookies):
+def _yt_json(url, proxy, cookies, client="default"):
     cmd = ["yt-dlp", "-J", "--skip-download", "--no-warnings", "--write-comments",
-           "--extractor-args", "youtube:max_comments=60,all,0;comment_sort=top"]
+           "--extractor-args", f"youtube:player_client={client};max_comments=60,all,0;comment_sort=top"]
     if proxy:
         cmd += ["--proxy", PROXY]
     if COOKIES and cookies:
@@ -522,26 +522,53 @@ def eth_count(t):
     return len(ETH_RE.findall(t or ""))
 
 
-def _lyrics_like(t):
-    if not t or len(t) < 120:
+SPAM = ("i love", "love it", "love this", "god bless", "bless you", "awesome",
+        "amazing", "so nice", "keep it up", "proud of", "pray for", "subhanallah",
+        "mashallah", "my fav", "favourite", "favorite", "song ever", "goosebump",
+        "who else", "who is listening", "like if", "subscribe", "first comment",
+        "nice song", "best song", "big fan", "thank you", "thanks")
+
+
+def _lyrics_like(t, expect_eth=False):
+    """true only if the text is structured like a lyric sheet, not a comment"""
+    t = (t or "").strip()
+    if len(t) < (110 if expect_eth else 150):
         return False
     low = t.lower()
-    if any(b in low for b in ("http://", "https://", "subscribe", "telegram", "t.me/",
-                              "instagram.com", "follow us", "click here", "whatsapp")):
+    if any(b in low for b in ("http://", "https://", "t.me/", "instagram", "whatsapp",
+                              "@")):
         return False
-    return len([l for l in t.splitlines() if l.strip()]) >= 4
+    if any(b in low for b in SPAM):
+        return False
+    lines = [l.strip() for l in t.splitlines() if l.strip()]
+    if len(lines) < 8:
+        return False
+    avg = sum(len(l) for l in lines) / len(lines)
+    if avg > 42:
+        return False
+    if expect_eth:
+        eth = eth_count(t)
+        if eth < len(t) * 0.45:
+            return False
+    return True
 
 
 def yt_lyrics(url, expect_eth=None):
     """lyrics posted in the video description or top comments"""
     data = None
-    for proxy, ck in ((True, True), (True, False), (False, True)):
-        if ck is False and not COOKIES:
-            continue
-        data = _yt_json(url, proxy, ck)
-        if data:
+    end = time.time() + 120
+    for client in ("default", "tv", "ios"):
+        for proxy, ck in ((True, True), (True, False), (False, False)):
+            if ck and not COOKIES:
+                continue
+            if time.time() > end:
+                break
+            data = _yt_json(url, proxy, ck, client)
+            if data:
+                break
+            time.sleep(1)
+        if data or time.time() > end:
             break
-        time.sleep(2)
     if not data:
         return None
     title = (data.get("title") or "").strip()
@@ -553,14 +580,10 @@ def yt_lyrics(url, expect_eth=None):
     best = None
     for c in data.get("comments") or []:
         t = (c.get("text") or "").strip()
-        if not _lyrics_like(t):
-            continue
-        eth = eth_count(t)
-        if expect_eth and eth < 40:
-            continue
-        if not expect_eth and eth > len(t) * 0.3 and len(t) > 200:
+        if not _lyrics_like(t, expect_eth):
             continue
         lines = len([l for l in t.splitlines() if l.strip()])
+        eth = eth_count(t)
         score = lines * 3 + min(len(t), 4000) / 80 + min(eth, 2000) / 30 + min(c.get("like_count") or 0, 300) / 60
         if best is None or score > best[0]:
             best = (score, t)
@@ -568,16 +591,14 @@ def yt_lyrics(url, expect_eth=None):
         log("yt-comments lyrics", repr(title)[:50], "len", len(best[1]), "eth", eth_count(best[1]))
         return {"title": title, "artist": artist, "lyrics": best[1], "dur": 0,
                 "yturl": url, "score": 0.85, "src": "yt-comments"}
-    if desc and len([l for l in desc.splitlines() if l.strip()]) >= 8:
-        ok = (eth_count(desc) >= 40) if expect_eth else True
-        if ok and len(desc) >= 250:
-            log("yt-desc lyrics", repr(title)[:50], "len", len(desc))
-            return {"title": title, "artist": artist, "lyrics": desc, "dur": 0,
-                    "yturl": url, "score": 0.8, "src": "yt-desc"}
+    if _lyrics_like(desc, expect_eth):
+        log("yt-desc lyrics", repr(title)[:50], "len", len(desc))
+        return {"title": title, "artist": artist, "lyrics": desc, "dur": 0,
+                "yturl": url, "score": 0.8, "src": "yt-desc"}
     return None
 
 
-def yt_lyrics_search(raw, skip_url="", budget=55):
+def yt_lyrics_search(raw, skip_url="", budget=45):
     """look for a dedicated lyrics video of the same song and read its comments"""
     base = strip_noise(raw) or (raw or "")
     end = time.time() + budget
@@ -586,14 +607,12 @@ def yt_lyrics_search(raw, skip_url="", budget=55):
         if time.time() > end:
             break
         for title, vid in yt_search(q, 6):
-            if time.time() > end:
+            if time.time() > end or len(seen) >= 3:
                 break
             u = "https://youtu.be/" + vid
             if u == skip_url or u in seen:
                 continue
             seen.add(u)
-            if len(seen) > 4:
-                break
             hit = yt_lyrics(u)
             if hit:
                 log("yt-lyrics-video hit", repr(title)[:50])
