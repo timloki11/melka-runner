@@ -373,7 +373,7 @@ def norm(t):
 
 def strip_noise(t):
     t = re.sub(r'[\(\[\{][^\)\]\}]*[\)\]\}]', ' ', t or '')
-    t = re.sub(r'\b(?:ft|feat|featuring)\.?\s+.*$', ' ', t, flags=re.I)
+    t = re.sub(r'\b(?:ft|feat|featuring)\.?\s+', ' ', t, flags=re.I)
     t = re.sub(r'\.(mp3|mp4|m4a|wav)\b', ' ', t, flags=re.I)
     t = re.sub(r'[_/|\\]+', ' - ', t)
     t = NOISE_RE.sub(' ', t)
@@ -1188,6 +1188,8 @@ def _load_lyrics(chat, it, force=False):
 def _lyrics_text(chat, it):
     header = f"🎵 {it.get('title') or 'YouTube'}" + (f" — {it['artist']}" if it.get("artist") else "")
     body = (it.get("lyrics") or "").strip() or tr(chat, "no_lyrics")
+    if not (it.get("lyrics") or "").strip() and it.get("yturl"):
+        body += "\n\n▶️ " + it["yturl"]
     maxlen = 4096 - len(header) - 60 - len(SUPPORT)
     if len(body) > maxlen:
         body = body[:maxlen] + "\n…"
