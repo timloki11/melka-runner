@@ -1142,13 +1142,15 @@ def show_lyrics(chat, key, idx, mid=None, force=False):
         send_text(chat, text, markup)
 
 
-def show_lyrics_box(chat, key, idx, mid=None, force=False):
+def show_lyrics_box(chat, key, idx, mid=None, force=False, audio_mid=None):
     """standalone lyrics message opened from the 'Get Lyrics' button under an MP3"""
     items = RESULTS.get(key, [])
     if idx >= len(items):
         send_text(chat, tr(chat, "expired"))
         return
     it = items[idx]
+    if audio_mid:
+        it["audio_mid"] = audio_mid
     if not mid:
         st = send_text(chat, tr(chat, "lyr_fetch"))
         mid = (st.get("result") or {}).get("message_id")
@@ -1164,6 +1166,11 @@ def show_lyrics_box(chat, key, idx, mid=None, force=False):
     r = edit_text(chat, mid, text, markup) if mid else send_text(chat, text, markup)
     if mid and not r.get("ok"):
         send_text(chat, text, markup)
+    if (it.get("lyrics") or "").strip():
+        am = audio_mid or it.get("audio_mid")
+        if am:
+            call("editMessageReplyMarkup", chat_id=chat, message_id=am,
+                 reply_markup=json.dumps({"inline_keyboard": []}))
 
 
 def handle_text(chat, text):
@@ -1273,7 +1280,7 @@ def handle_callback(chat, data, mid=None):
     elif kind == "r":
         show_lyrics(chat, key, idx, mid=mid, force=True)
     elif kind == "y":
-        show_lyrics_box(chat, key, idx, mid=None)
+        show_lyrics_box(chat, key, idx, mid=None, audio_mid=mid)
     elif kind == "yr":
         show_lyrics_box(chat, key, idx, mid=mid, force=True)
     elif kind == "d":
