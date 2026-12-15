@@ -36,6 +36,7 @@ jobs:
           echo "$HOME/.deno/bin" >> "$GITHUB_PATH"
           pip install -q -U --pre "yt-dlp[default]" requests 2>&1 | tail -1
           pip install -q faster-whisper 2>&1 | tail -1
+          command -v ffmpeg || sudo apt-get -qq install -y ffmpeg >/dev/null 2>&1
           echo "${{ secrets.YT_COOKIES }}" | base64 -d | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/c.txt 2>/dev/null || true
       - name: run diag
         env:
