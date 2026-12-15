@@ -1,70 +1,43 @@
-import os, sys, json, re, time
+import os, sys, json, re
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bot
 
-RAW = os.environ.get("RAW") or "Kassmasse Feat. Protoje - መላ መላ | Mela Mela Remix (Visualizer) — Meedo Records"
-print("RAW:", RAW)
+RAW = "Kassmasse Feat. Protoje - መላ መላ | Mela Mela Remix (Visualizer) — Meedo Records"
 print("strip_noise:", repr(bot.strip_noise(RAW)))
 print("variants:", bot.variants(RAW, "Meedo Records"))
-print("sim(title,title):", bot.sim(RAW, RAW))
 
-print("\n=== yt_search exact title")
-cands = bot.yt_search(RAW, 8)
-for t, v in cands:
-    print("  ", v, t)
+print("\n=== LRCLIB")
+for q in bot.variants(RAW, "Meedo Records")[:4]:
+    hits = bot.lrclib_query(q)
+    print("  q=", q, "->", len(hits), [h.get("title") for h in hits[:3]])
+print("  artist_tracks('Kassmasse'):", len(bot.artist_tracks("Kassmasse", "Kassmasse")))
+for it in bot.artist_tracks("Kassmasse", "Kassmasse")[:5]:
+    print("    ", it.get("title"), "|", it.get("artist"))
 
-url = ""
-if cands:
-    url = "https://youtu.be/" + cands[0][1]
-print("picked:", url, bot.sim(RAW, cands[0][0]) if cands else "")
-
-print("\n=== comments of picked video")
-d = bot._yt_json(url, True, True)
-if not d:
-    print("  no data")
-else:
-    print("  title:", d.get("title"))
-    print("  uploader:", d.get("uploader"), "| dur", d.get("duration"))
-    print("  desc len:", len(d.get("description") or ""))
-    comments = d.get("comments") or []
-    print("  comments:", len(comments))
-    texts = [(c.get("text") or "") for c in comments]
-    expect = bot.eth_count(" ".join([RAW] + texts)) >= 30
-    print("  expect_eth:", expect)
-    for i, c in enumerate(comments[:15]):
+print("\n=== lyrics videos")
+for vid in ("lf9RqfVNuAg", "9-2PwwlnA3k", "lIp_zRqqBek", "yg7e72M5jlU"):
+    u = "https://youtu.be/" + vid
+    d = bot._yt_json(u, True, True)
+    if not d:
+        print(" ", vid, "NO DATA")
+        continue
+    desc = (d.get("description") or "")
+    cmts = d.get("comments") or []
+    texts = [(c.get("text") or "") for c in cmts]
+    expect = bot.eth_count(" ".join([d.get("title") or "", desc] + texts)) >= 30
+    print(" ", vid, "|", (d.get("title") or "")[:60], "| dur", d.get("duration"))
+    print("     desc len", len(desc), "eth", bot.eth_count(desc), "expect", expect,
+          "lyrics_like", bot._lyrics_like(desc, expect))
+    lines = [l for l in desc.splitlines() if l.strip()]
+    print("     desc lines", len(lines), "avg", (sum(len(l) for l in lines) // max(1, len(lines))))
+    for l in lines[:6]:
+        print("       |", l[:80])
+    passed = 0
+    for c in cmts:
         t = (c.get("text") or "").strip()
-        lines = [l for l in t.splitlines() if l.strip()]
-        avg = (sum(len(l) for l in lines) / len(lines)) if lines else 0
-        eth = bot.eth_count(t)
-        low = t.lower()
-        why = []
-        if len(t) < (110 if expect else 150):
-            why.append("short")
-        for b in ("http://", "https://", "t.me/", "instagram", "whatsapp", "@"):
-            if b in low:
-                why.append("link:" + b)
-        for b in bot.SPAM:
-            if b in low:
-                why.append("spam:" + b)
-        if len(lines) < 8:
-            why.append("lines<8(%d)" % len(lines))
-        if avg > 42:
-            why.append("avg%.0f" % avg)
-        if expect and eth < len(t) * 0.45:
-            why.append("eth%.0f%%" % (100 * eth / max(1, len(t))))
-        ok = bot._lyrics_like(t, expect)
-        print("   #%d len=%d lines=%d eth=%d likes=%s ok=%s %s" %
-              (i, len(t), len(lines), eth, (c.get("like_count") or 0), ok, ",".join(why)))
-        if ok:
-            print("      >>", t[:200].replace("\n", " / "))
-    print("  desc lyrics-like:", bot._lyrics_like(d.get("description") or "", expect))
-
-print("\n=== yt_lyrics(picked)")
-hit = bot.yt_lyrics(url)
-print("  hit:", bool(hit), len(hit["lyrics"]) if hit else 0)
-
-print("\n=== yt_lyrics_search(title only)")
-for q in ("Kassmasse መላ መላ lyrics", "Kassmasse Mela Mela lyrics", "ካስማሰ መላ መላ ግጥም"):
-    print(" query:", q)
-    for t, v in bot.yt_search(q, 5):
-        print("   ", v, t)
+        if bot._lyrics_like(t, expect):
+            passed += 1
+            if passed == 1:
+                print("     COMMENT HIT len", len(t), "lines", len(t.splitlines()))
+                print("       ", t[:240].replace("\n", " / "))
+    print("     comment hits:", passed, "of", len(cmts))
