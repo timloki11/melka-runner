@@ -313,9 +313,9 @@ CMDS = {
 
 
 def set_commands():
-    """populate the '/' menu in Telegram"""
+    """populate the '/' menu in Telegram (per app language)"""
     for lang, items in CMDS.items():
-        scope = {"type": "default"}
+        scope = {"type": "all_private_chats"}
         if lang:
             scope["language_code"] = lang
         r = call("setMyCommands", scope=json.dumps(scope),
