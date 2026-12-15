@@ -300,8 +300,30 @@ def delete_msg(chat, mid):
         log("del EXC", repr(e)[:120])
 
 
-def menu_markup(chat):
-    return {"inline_keyboard": [
+CMDS = {
+    "": [("start", "🎵 Start"), ("restart", "🔄 Restart Bot"),
+         ("language", "🌐 Change Language"), ("help", "❓ Help")],
+    "en": [("start", "🎵 Start"), ("restart", "🔄 Restart Bot"),
+           ("language", "🌐 Change Language"), ("help", "❓ Help")],
+    "am": [("start", "🎵 ጀምር"), ("restart", "🔄 ቦትን እንደገና አስጀምር"),
+           ("language", "🌐 ቋንቋ ቀይር"), ("help", "❓ እርዳታ")],
+    "om": [("start", "🎵 Jalqabi"), ("restart", "🔄 Bot irra deebi'i"),
+           ("language", "🌐 Afaan jijjiiri"), ("help", "❓ Gargaarsa")],
+}
+
+
+def set_commands():
+    """populate the '/' menu in Telegram"""
+    for lang, items in CMDS.items():
+        scope = {"type": "default"}
+        if lang:
+            scope["language_code"] = lang
+        r = call("setMyCommands", scope=json.dumps(scope),
+                 commands=json.dumps([{"command": c, "description": d} for c, d in items]))
+        log("setMyCommands", lang or "default", r.get("ok"))
+
+
+def menu_markup(chat):    return {"inline_keyboard": [
         [{"text": tr(chat, "lang_btn"), "callback_data": "lg"}],
         [{"text": tr(chat, "restart_btn"), "callback_data": "rst"}],
     ]}
@@ -1263,7 +1285,7 @@ def handle_text(chat, text):
         title, artist = get_meta(m.group(0))
         do_download(chat, title, artist, target=m.group(0))
         return
-    if text.startswith("/start"):
+    if text.startswith("/start") or text.startswith("/restart"):
         if not get_lang(chat):
             show_lang(chat)
         else:
@@ -1445,6 +1467,7 @@ def main():
     offset = 0
     log("start", time.strftime("%H:%M:%S"), "run_seconds", RUN_SECONDS, "users", len(LANGS))
     log("delhook", call("deleteWebhook", drop_pending_updates="false").get("ok"))
+    set_commands()
     log("polling")
     while time.time() < deadline:
         try:
