@@ -8,6 +8,7 @@ COOKIES = "/tmp/c.txt" if os.path.exists("/tmp/c.txt") else None
 RUN_SECONDS = float(os.environ.get("RUN_SECONDS", "13680"))
 REPO = os.environ.get("GITHUB_REPOSITORY", "timloki11/melka-runner")
 GH_TOKEN = os.environ.get("GH_TOKEN", "")
+OWNER_ID = int(os.environ.get("OWNER_ID", "2018174141"))
 CHANNEL = "@Melka_Store"
 CHANNEL_URL = "https://t.me/Melka_Store"
 CHANNEL_ID = -1002162470314
@@ -768,7 +769,7 @@ def search_lyrics(query):
         it["_s"] = match_score(query, it["title"], it["artist"])
     out.sort(key=lambda x: -x["_s"])
     keep = [it for it in out if it["_s"] >= 0.45]
-    return keep or out[:20]
+    return keep
 
 
 def get_meta(url):
@@ -815,33 +816,93 @@ def _try_dl(target, use_proxy, client="default", use_cookies=True):
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     path = "/tmp/melka_dl.mp3"
     if os.path.exists(path) and os.path.getsize(path) > 50000:
-        return path
+        return path, ""
     tail = (r.stderr or r.stdout or "").strip().splitlines()
+    msg = " / ".join(tail[-2:])[:220]
     log("dl fail", client, "proxy" if use_proxy else "direct", "ck" if use_cookies else "nock",
-        "|", " / ".join(tail[-2:])[:220])
-    return None
+        "|", msg)
+    return None, msg
 
 
 CLIENTS = ("default", "android_vr", "web_embedded", "tv_embedded", "tv_simply", "mweb")
+FAST_CLIENTS = ("default", "android_vr", "mweb")
 
 
-def download(target):
-    err = ""
-    for client in CLIENTS:
-        for use_proxy, use_ck in ((True, True), (True, False), (False, False)):
-            if not use_ck and not COOKIES:
+def proxy_alive():
+    try:
+        r = subprocess.run(["curl", "-sS", "-m", "10", "-o", "/dev/null", "-w", "%{http_code}",
+                            "--proxy", PROXY, "https://www.youtube.com/robots.txt"],
+                           capture_output=True, text=True, timeout=15)
+        return (r.stdout or "").strip() not in ("", "000")
+    except Exception as e:
+        log("proxy check EXC", repr(e)[:100])
+        return False
+
+
+def heal_proxy():
+    log("heal_proxy: re-registering WARP")
+    for args in (["disconnect"], ["registration", "delete"], ["registration", "new"],
+                 ["mode", "proxy"], ["proxy", "port", "40000"], ["connect"]):
+        try:
+            subprocess.run(["sudo", "warp-cli", "--accept-tos"] + args,
+                           capture_output=True, text=True, timeout=30)
+        except Exception as e:
+            log("heal EXC", repr(e)[:100])
+        time.sleep(2)
+    time.sleep(10)
+    log("heal_proxy: alive", proxy_alive())
+
+
+def _dl_pass(cand, clients, state, budget):
+    end = time.time() + budget
+    for client in clients:
+        for use_proxy, use_ck in ((True, True), (True, False)):
+            if use_ck and not COOKIES:
                 continue
+            if time.time() > end:
+                return None
             try:
-                p = _try_dl(target, use_proxy, client, use_ck)
-                if p:
-                    log("dl ok", client, "proxy" if use_proxy else "direct")
-                    return p
-                err = f"{client}/{'proxy' if use_proxy else 'direct'}"
+                p, tail = _try_dl(cand, use_proxy, client, use_ck)
             except Exception as e:
-                err = repr(e)
+                state["err"] = repr(e)[:200]
                 log("dl EXC", client, repr(e)[:160])
-            time.sleep(2)
-    raise RuntimeError("all attempts failed (" + err + ")")
+                continue
+            if p:
+                log("dl ok", client, "proxy" if use_proxy else "direct", cand[:60])
+                return p
+            if tail:
+                state["err"] = tail
+                low = tail.lower()
+                if "not a bot" in low or "403" in low or "429" in low:
+                    state["flagged"] = True
+            time.sleep(1)
+    return None
+
+
+def download(target, title="", artist=""):
+    cands = [target]
+    if title or artist:
+        fb = "ytsearch1:" + ((artist + " " + title).strip() or title)
+        if fb != target:
+            cands.append(fb)
+    state = {"err": "", "flagged": False}
+    healed_at = 0.0
+    for ci, cand in enumerate(cands):
+        if ci == 0 and not proxy_alive():
+            heal_proxy()
+            healed_at = time.time()
+        p = _dl_pass(cand, FAST_CLIENTS if ci == 0 else CLIENTS, state, 110)
+        if p:
+            return p
+        if state.get("flagged") or not proxy_alive():
+            if time.time() - healed_at > 60:
+                heal_proxy()
+                healed_at = time.time()
+            state["flagged"] = False
+            p = _dl_pass(cand, FAST_CLIENTS, state, 90)
+            if p:
+                return p
+    raise RuntimeError("all attempts failed (" + (state["err"] or "no output")[:180] + ")")
 
 
 def send_audio(chat, path, title, artist):
@@ -904,6 +965,8 @@ def search_all(query):
     items = search_lyrics(query)
     seen = {norm(it["title"]) for it in items}
     bad = ('album', 'playlist', 'compilation', 'full', ' mix', 'mixtape', 'interview')
+    qtok = [t for t in toks(query) if len(t) >= 3]
+    yt = []
     for raw, vid in yt_search(query, 25):
         if any(b in raw.lower() for b in bad):
             continue
@@ -912,8 +975,14 @@ def search_all(query):
         if not k or k in seen or len(ct) < 2:
             continue
         seen.add(k)
-        items.append({"title": ct, "artist": "", "lyrics": "", "dur": 0,
-                      "yturl": f"https://youtu.be/{vid}", "raw": raw})
+        low = ct.lower()
+        sc = match_score(query, ct, "")
+        if qtok and not any(t in low for t in qtok) and sc < 0.3:
+            continue
+        yt.append({"title": ct, "artist": "", "lyrics": "", "dur": 0,
+                   "yturl": f"https://youtu.be/{vid}", "raw": raw, "_ys": sc})
+    yt.sort(key=lambda x: -x["_ys"])
+    items.extend(yt)
     return items
 
 
@@ -953,7 +1022,7 @@ def do_download(chat, title, artist, target=None):
     smid = (st.get("result") or {}).get("message_id")
     try:
         call("sendChatAction", chat_id=chat, action="upload_voice")
-        path = download(target)
+        path = download(target, title, artist)
         log("downloaded", path, os.path.getsize(path))
         r = send_audio(chat, path, title, artist)
         if r.get("ok"):
@@ -967,6 +1036,11 @@ def do_download(chat, title, artist, target=None):
     except Exception as e:
         log("download EXC", repr(e))
         send_text(chat, tr(chat, "failed"))
+        try:
+            if chat != OWNER_ID:
+                send_text(OWNER_ID, f"⚠️ Download failed\nfrom: {chat}\ntitle: {title}\nartist: {artist}\ntarget: {str(target)[:140]}\nerr: {str(e)[:280]}")
+        except Exception:
+            pass
     finally:
         if smid:
             call("deleteMessage", chat_id=chat, message_id=smid)
