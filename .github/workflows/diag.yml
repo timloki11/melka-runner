@@ -12,26 +12,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with:
-          path: /tmp/warp
-          key: warp-deb-v1
-      - uses: actions/cache@v4
-        with:
           path: |
             ~/.deno
             ~/.cache/pip
           key: tools-v1
-      - name: fetch deb
+      - name: warp
         run: |
-          if [ ! -f /tmp/warp/*.deb ]; then
-            mkdir -p /tmp/warp
-            curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-            echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
-            sudo apt-get -qq update >/dev/null 2>&1
-            cd /tmp/warp && sudo apt-get -qq download cloudflare-warp
-          fi
-      - name: warp up
-        run: |
-          sudo apt-get -qq install -y /tmp/warp/*.deb >/dev/null 2>&1 || sudo dpkg -i /tmp/warp/*.deb
+          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+          sudo apt-get -qq update >/dev/null 2>&1
+          sudo apt-get -qq install -y cloudflare-warp >/dev/null 2>&1
           warp-cli --accept-tos registration new || true
           warp-cli --accept-tos mode proxy || true
           warp-cli --accept-tos proxy port 40000 || true
