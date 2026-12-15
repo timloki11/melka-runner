@@ -1,4 +1,5 @@
-import os, re, json, time, subprocess, requests, hashlib, base64, difflib
+import os, re, json, time, subprocess, requests, hashlib, base64, difflib, uuid, threading
+from concurrent.futures import ThreadPoolExecutor
 from html import unescape as hunesc
 
 TG = os.environ["TG"]
@@ -24,6 +25,16 @@ JOIN_SENT = {}
 CACHE = {}
 LYR_CACHE = {}
 UA = "melka-lyrics-bot/1.0 (github.com/timloki11)"
+WORKERS = int(os.environ.get("WORKERS", "5"))
+POOL = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="user")
+_QLOCK = threading.Lock()
+_RUNNING = {}        # chat -> current task tag
+_QUEUES = {}         # chat -> [(tag, fn, args)]
+_MAX_QUEUE = 12
+_CACHE_DIRTY = threading.Event()
+_CACHE_GUARD = threading.Lock()
+_CACHE_WRITE_LOCK = threading.Lock()
+_CACHE_THREAD = None
 DENO_BIN = os.path.expanduser("~/.deno/bin")
 if os.path.isdir(DENO_BIN) and DENO_BIN not in os.environ.get("PATH", ""):
     os.environ["PATH"] = DENO_BIN + os.pathsep + os.environ.get("PATH", "")
@@ -192,9 +203,27 @@ def load_cache():
 
 
 def save_cache():
+    _CACHE_DIRTY.set()
+    global _CACHE_THREAD
+    with _CACHE_GUARD:
+        if _CACHE_THREAD is None:
+            _CACHE_THREAD = threading.Thread(target=_cache_writer, daemon=True)
+            _CACHE_THREAD.start()
+
+
+def _cache_writer():
+    while True:
+        _CACHE_DIRTY.wait()
+        time.sleep(1.5)          # coalesce bursts of writes
+        _CACHE_DIRTY.clear()
+        with _CACHE_WRITE_LOCK:
+            _flush_cache()
+
+
+def _flush_cache():
     try:
         with open("cache.json", "w", encoding="utf-8") as f:
-            json.dump(CACHE, f, ensure_ascii=False)
+            json.dump(dict(CACHE), f, ensure_ascii=False)
     except Exception:
         pass
     if not GH_TOKEN:
@@ -204,7 +233,7 @@ def save_cache():
     try:
         cur = requests.get(api, headers=hdr, timeout=20).json()
         sha = cur.get("sha") if isinstance(cur, dict) else None
-        content = base64.b64encode(json.dumps(CACHE, ensure_ascii=False).encode()).decode()
+        content = base64.b64encode(json.dumps(dict(CACHE), ensure_ascii=False).encode()).decode()
         body = {"message": "cache", "content": content, "branch": "main"}
         if sha:
             body["sha"] = sha
@@ -802,10 +831,8 @@ def get_meta(url):
 
 
 def _try_dl(target, use_proxy, client="default", use_cookies=True):
-    out = "/tmp/melka_dl.%(ext)s"
-    for f in os.listdir("/tmp"):
-        if f.startswith("melka_dl."):
-            os.remove(os.path.join("/tmp", f))
+    tag = uuid.uuid4().hex[:10]
+    out = f"/tmp/melka_dl_{tag}.%(ext)s"
     cmd = ["yt-dlp", "--no-warnings", "--no-playlist", "--no-mtime",
            "--socket-timeout", "20", "--retries", "3", "--fragment-retries", "3",
            "-f", "ba/b"]
@@ -817,9 +844,15 @@ def _try_dl(target, use_proxy, client="default", use_cookies=True):
         cmd += ["--extractor-args", f"youtube:player_client={client}"]
     cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "192K", "-o", out, target]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-    path = "/tmp/melka_dl.mp3"
+    path = f"/tmp/melka_dl_{tag}.mp3"
     if os.path.exists(path) and os.path.getsize(path) > 50000:
         return path, ""
+    for f in os.listdir("/tmp"):
+        if f.startswith(f"melka_dl_{tag}."):
+            try:
+                os.remove(os.path.join("/tmp", f))
+            except Exception:
+                pass
     tail = (r.stderr or r.stdout or "").strip().splitlines()
     msg = " / ".join(tail[-2:])[:220]
     log("dl fail", client, "proxy" if use_proxy else "direct", "ck" if use_cookies else "nock",
@@ -1035,6 +1068,7 @@ def do_download(chat, title, artist, target=None):
         CACHE.pop(key, None)
     st = send_text(chat, tr(chat, "downloading"))
     smid = (st.get("result") or {}).get("message_id")
+    path = None
     try:
         call("sendChatAction", chat_id=chat, action="upload_voice")
         path = download(target, title, artist)
@@ -1059,6 +1093,11 @@ def do_download(chat, title, artist, target=None):
     finally:
         if smid:
             call("deleteMessage", chat_id=chat, message_id=smid)
+        if path:
+            try:
+                os.remove(path)
+            except Exception:
+                pass
 
 
 def picker_markup(chat, key, page):
@@ -1325,6 +1364,43 @@ def handle_chat_member(cm):
             JOIN_MSG[uid] = mid
 
 
+def submit(chat, tag, fn, *a):
+    """one worker per chat: parallel across users, ordered within a user"""
+    with _QLOCK:
+        if _RUNNING.get(chat) == tag:
+            log("dedupe", chat, tag)
+            return
+        q = _QUEUES.get(chat)
+        if q is not None:
+            if any(t == tag for t, _, _ in q):
+                log("dedupe", chat, tag)
+                return
+            if len(q) >= _MAX_QUEUE:
+                log("queue full, drop", chat, tag)
+                return
+            q.append((tag, fn, a))
+            return
+        _RUNNING[chat] = tag
+        _QUEUES[chat] = []
+    POOL.submit(_drain, chat, tag, fn, a)
+
+
+def _drain(chat, tag, fn, a):
+    while True:
+        try:
+            fn(*a)
+        except Exception as e:
+            log("handle EXC", repr(e))
+        with _QLOCK:
+            q = _QUEUES.get(chat) or []
+            if not q:
+                _RUNNING.pop(chat, None)
+                _QUEUES.pop(chat, None)
+                return
+            tag, fn, a = q.pop(0)
+            _RUNNING[chat] = tag
+
+
 def main():
     load_langs()
     load_cache()
@@ -1346,10 +1422,14 @@ def main():
             offset = u["update_id"] + 1
             cm = u.get("chat_member")
             if cm:
-                try:
-                    handle_chat_member(cm)
-                except Exception as e:
-                    log("member EXC", repr(e))
+                ch = cm.get("chat") or {}
+                uid = ((cm.get("new_chat_member") or {}).get("user") or {}).get("id") \
+                    or ((cm.get("old_chat_member") or {}).get("user") or {}).get("id")
+                if not uid:
+                    continue
+                if ch.get("id") != CHANNEL_ID and (ch.get("username") or "").lower() != CHANNEL.lstrip("@").lower():
+                    continue
+                submit(uid, "cm:%s" % cm.get("date"), handle_chat_member, cm)
                 continue
             cb = u.get("callback_query")
             msg = (cb or {}).get("message") or u.get("message")
@@ -1359,11 +1439,22 @@ def main():
             try:
                 if cb:
                     call("answerCallbackQuery", callback_query_id=cb["id"])
-                    handle_callback(chat, cb.get("data") or "", mid=msg.get("message_id"))
+                    data = cb.get("data") or ""
+                    submit(chat, data, handle_callback, chat, data, msg.get("message_id"))
                 else:
-                    handle_text(chat, msg.get("text", ""))
+                    text = msg.get("text", "")
+                    submit(chat, "t:" + hashlib.md5(text.encode()).hexdigest()[:10],
+                           handle_text, chat, text)
             except Exception as e:
                 log("handle EXC", repr(e))
+    log("draining")
+    t0 = time.time()
+    while time.time() - t0 < 150:
+        with _QLOCK:
+            if not _RUNNING:
+                break
+        time.sleep(2)
+    POOL.shutdown(wait=False, cancel_futures=True)
     log("done")
 
 
