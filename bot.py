@@ -1068,6 +1068,41 @@ def do_download(chat, title, artist, target=None):
         CACHE.pop(key, None)
     st = send_text(chat, tr(chat, "downloading"))
     smid = (st.get("result") or {}).get("message_id")
+    if dispatch_download(chat, title, artist, target, lk, smid):
+        return
+    finish_download(chat, title, artist, target, key, mk, smid)
+
+
+GH_HDR = None
+
+
+def _gh_hdr():
+    global GH_HDR
+    if GH_HDR is None:
+        GH_HDR = {"Authorization": f"Bearer {GH_TOKEN}",
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "melka"}
+    return GH_HDR
+
+
+def dispatch_download(chat, title, artist, target, lk, smid):
+    """run each download on its own runner (own WARP IP) so users never queue"""
+    if not GH_TOKEN:
+        return False
+    payload = {"chat": chat, "title": title, "artist": artist, "target": target,
+               "key": lk, "smid": smid or 0}
+    try:
+        r = requests.post(f"https://api.github.com/repos/{REPO}/dispatches",
+                          headers=_gh_hdr(), timeout=20,
+                          json={"event_type": "dl", "client_payload": payload})
+        log("dispatch dl", r.status_code, lk)
+        return r.status_code in (200, 204)
+    except Exception as e:
+        log("dispatch EXC", repr(e)[:150])
+        return False
+
+
+def finish_download(chat, title, artist, target, key, mk, smid=None):
     path = None
     try:
         call("sendChatAction", chat_id=chat, action="upload_voice")
