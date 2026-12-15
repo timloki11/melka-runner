@@ -45,6 +45,7 @@ TXT = {
         "no_lyrics": "Lyrics not available for this one, but you can still download it.",
         "expired": "That result expired. Send the name again.",
         "download_btn": "⬇️ Download Song",
+        "lyrics_btn": "📝 Get Lyrics",
         "back_btn": "◀ Back to list",
         "prev": "◀ Prev",
         "next": "Next ▶",
@@ -78,6 +79,7 @@ TXT = {
         "no_lyrics": "ለዚህ ግጥም አልተገኘም፣ ግን ማውረድ ይችላሉ።",
         "expired": "ያ ውጤት አልፏል። ስሙን እንደገና ይላኩ።",
         "download_btn": "⬇️ ሙዚቃ አውርድ",
+        "lyrics_btn": "📝 ግጥም አግኝ",
         "back_btn": "◀ ወደ ዝርዝር",
         "prev": "◀ ቀዳሚ",
         "next": "ቀጣይ ▶",
@@ -111,6 +113,7 @@ TXT = {
         "no_lyrics": "Barruun isa kanaaf hin argamne, garuu buufachuu dandeessu.",
         "expired": "Bu'aanni sun darbeera. Maqaa irra deebi'ii ergaa.",
         "download_btn": "⬇️ Faarfannaa buufadhu",
+        "lyrics_btn": "📝 Barruu argadhu",
         "back_btn": "◀ Gara tarreeffamaa",
         "prev": "◀ Dura",
         "next": "Itti aanu ▶",
@@ -905,13 +908,15 @@ def download(target, title="", artist=""):
     raise RuntimeError("all attempts failed (" + (state["err"] or "no output")[:180] + ")")
 
 
-def send_audio(chat, path, title, artist):
+def send_audio(chat, path, title, artist, markup=None):
     data = {"chat_id": chat, "title": title or "Full Song"}
     cap = f"🎧 {title}" if title else "🎧 Full Song"
     if artist:
         cap += f" — {artist}"
         data["performer"] = artist
     data["caption"] = with_support(cap)
+    if markup:
+        data["reply_markup"] = json.dumps(markup)
     try:
         dur = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                               "-of", "default=nw=1:nk=1", path], capture_output=True, text=True).stdout.strip()
@@ -993,13 +998,15 @@ def ckey(artist, title, target):
     return "q:" + norm((artist or "") + " " + (title or ""))
 
 
-def send_audio_fileid(chat, fid, title, artist):
+def send_audio_fileid(chat, fid, title, artist, markup=None):
     data = {"chat_id": chat, "audio": fid, "title": title or "Full Song"}
     cap = f"🎧 {title}" if title else "🎧 Full Song"
     if artist:
         cap += f" — {artist}"
         data["performer"] = artist
     data["caption"] = with_support(cap)
+    if markup:
+        data["reply_markup"] = json.dumps(markup)
     try:
         return requests.post(f"{API}/sendAudio", data=data, timeout=120).json()
     except Exception as e:
@@ -1010,10 +1017,18 @@ def send_audio_fileid(chat, fid, title, artist):
 def do_download(chat, title, artist, target=None):
     target = target or f"ytsearch1:{(artist + ' ' + title).strip()}"
     key = ckey(artist, title, target)
+    lk = hashlib.md5((str(chat) + "|yl|" + (target or "") + "|" + (title or "")).encode()).hexdigest()[:10]
+    if len(RESULTS) > 800:
+        RESULTS.pop(next(iter(RESULTS)), None)
+    URL_RE_L = re.compile(r'https?://', re.I)
+    RESULTS[lk] = [{"title": title or "", "artist": artist or "", "lyrics": "", "dur": 0,
+                    "yturl": target if URL_RE_L.match(target or "") else "",
+                    "raw": title or "", "_s": 1}]
+    mk = {"inline_keyboard": [[{"text": tr(chat, "lyrics_btn"), "callback_data": f"y:{lk}:0"}]]}
     fid = CACHE.get(key)
     if fid:
         call("sendChatAction", chat_id=chat, action="upload_voice")
-        r = send_audio_fileid(chat, fid, title, artist)
+        r = send_audio_fileid(chat, fid, title, artist, markup=mk)
         log("cache send", chat, r.get("ok"))
         if r.get("ok"):
             return
@@ -1024,7 +1039,7 @@ def do_download(chat, title, artist, target=None):
         call("sendChatAction", chat_id=chat, action="upload_voice")
         path = download(target, title, artist)
         log("downloaded", path, os.path.getsize(path))
-        r = send_audio(chat, path, title, artist)
+        r = send_audio(chat, path, title, artist, markup=mk)
         if r.get("ok"):
             try:
                 CACHE[key] = r["result"]["audio"]["file_id"]
@@ -1079,38 +1094,73 @@ def show_picker(chat, key, page, mid=None):
         send_text(chat, text, markup)
 
 
+def _load_lyrics(chat, it, force=False):
+    if force:
+        it["lyrics"] = ""
+        it["tried"] = False
+    if not it.get("lyrics", "").strip() and not it.get("tried"):
+        it["tried"] = True
+        raw = it.get("raw") or (it.get("title", "") + " " + it.get("artist", "")).strip()
+        hit = resolve_lyrics(raw, it.get("artist") or "", it.get("yturl") or "", force)
+        if hit and hit.get("lyrics"):
+            it["lyrics"] = hit["lyrics"]
+            if not it.get("artist") and hit.get("artist"):
+                it["artist"] = hit["artist"]
+            if not it.get("title") and hit.get("title"):
+                it["title"] = hit["title"]
+            log("lyrics", hit.get("src"), "for", repr(it.get("title", ""))[:50])
+
+
+def _lyrics_text(chat, it):
+    header = f"🎵 {it.get('title') or 'YouTube'}" + (f" — {it['artist']}" if it.get("artist") else "")
+    body = (it.get("lyrics") or "").strip() or tr(chat, "no_lyrics")
+    maxlen = 4096 - len(header) - 60 - len(SUPPORT)
+    if len(body) > maxlen:
+        body = body[:maxlen] + "\n…"
+    return f"{header}\n\n{body}"
+
+
 def show_lyrics(chat, key, idx, mid=None, force=False):
     items = RESULTS.get(key, [])
     if idx >= len(items):
         send_text(chat, tr(chat, "expired"))
         return
     it = items[idx]
-    if force:
-        it["lyrics"] = ""
-        it["tried"] = False
-    if not it["lyrics"].strip() and not it.get("tried"):
-        it["tried"] = True
+    if force or (not it.get("lyrics", "").strip() and not it.get("tried")):
         if mid:
             edit_text(chat, mid, tr(chat, "lyr_fetch"))
-        hit = resolve_lyrics(it.get("raw") or f"{it['title']} {it['artist']}".strip(),
-                             it.get("artist") or "", it.get("yturl") or "", force)
-        if hit and hit.get("lyrics"):
-            it["lyrics"] = hit["lyrics"]
-            if not it.get("artist") and hit.get("artist"):
-                it["artist"] = hit["artist"]
-            log("lyrics", hit.get("src"), "for", repr(it["title"])[:50])
-    header = f"🎵 {it['title']}" + (f" — {it['artist']}" if it["artist"] else "")
-    body = it["lyrics"].strip() or tr(chat, "no_lyrics")
-    maxlen = 4096 - len(header) - 60 - len(SUPPORT)
-    if len(body) > maxlen:
-        body = body[:maxlen] + "\n…"
+    _load_lyrics(chat, it, force)
     back_page = idx // PER_PAGE
     rows = [[{"text": tr(chat, "download_btn"), "callback_data": f"d:{key}:{idx}"}]]
-    if it.get("yturl") and not it["lyrics"].strip():
+    if it.get("yturl") and not (it.get("lyrics") or "").strip():
         rows.append([{"text": tr(chat, "yt_btn"), "callback_data": f"r:{key}:{idx}"}])
     rows.append([{"text": tr(chat, "back_btn"), "callback_data": f"p:{key}:{back_page}"}])
     markup = {"inline_keyboard": rows}
-    text = f"{header}\n\n{body}"
+    text = _lyrics_text(chat, it)
+    r = edit_text(chat, mid, text, markup) if mid else send_text(chat, text, markup)
+    if mid and not r.get("ok"):
+        send_text(chat, text, markup)
+
+
+def show_lyrics_box(chat, key, idx, mid=None, force=False):
+    """standalone lyrics message opened from the 'Get Lyrics' button under an MP3"""
+    items = RESULTS.get(key, [])
+    if idx >= len(items):
+        send_text(chat, tr(chat, "expired"))
+        return
+    it = items[idx]
+    if not mid:
+        st = send_text(chat, tr(chat, "lyr_fetch"))
+        mid = (st.get("result") or {}).get("message_id")
+    elif force or (not it.get("lyrics", "").strip() and not it.get("tried")):
+        edit_text(chat, mid, tr(chat, "lyr_fetch"))
+    if force or (not it.get("lyrics", "").strip() and not it.get("tried")):
+        _load_lyrics(chat, it, force)
+    rows = []
+    if it.get("yturl") and not (it.get("lyrics") or "").strip():
+        rows.append([{"text": tr(chat, "yt_btn"), "callback_data": f"yr:{key}:{idx}"}])
+    markup = {"inline_keyboard": rows} if rows else None
+    text = _lyrics_text(chat, it)
     r = edit_text(chat, mid, text, markup) if mid else send_text(chat, text, markup)
     if mid and not r.get("ok"):
         send_text(chat, text, markup)
@@ -1222,6 +1272,10 @@ def handle_callback(chat, data, mid=None):
         show_lyrics(chat, key, idx, mid=mid)
     elif kind == "r":
         show_lyrics(chat, key, idx, mid=mid, force=True)
+    elif kind == "y":
+        show_lyrics_box(chat, key, idx, mid=None)
+    elif kind == "yr":
+        show_lyrics_box(chat, key, idx, mid=mid, force=True)
     elif kind == "d":
         items = RESULTS.get(key, [])
         if idx >= len(items):
