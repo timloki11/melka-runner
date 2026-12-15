@@ -21,11 +21,15 @@ if not p:
     sys.exit(1)
 
 from faster_whisper import WhisperModel
+import subprocess, wave, numpy as np
+subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", p, "-ar", "16000", "-ac", "1", "/tmp/a.wav"], check=True)
+with wave.open("/tmp/a.wav") as w:
+    audio = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768.0
 t1 = time.time()
 m = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4)
 print("model loaded in", round(time.time() - t1), "s")
 t2 = time.time()
-segs, info = m.transcribe(p, language="am", beam_size=1, vad_filter=True)
+segs, info = m.transcribe(audio, language="am", beam_size=1, vad_filter=True)
 out = [s.text.strip() for s in segs]
 txt = "\n".join([x for x in out if x])
 print("transcribed in", round(time.time() - t2), "s | chars", len(txt))
