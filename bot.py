@@ -1048,12 +1048,16 @@ def yt_search(query, n=25):
 
 
 def search_all(query):
-    items = search_lyrics(query)
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        fl = ex.submit(search_lyrics, query)
+        fy = ex.submit(yt_search, query, 25)
+        items = fl.result()
+        ytraw = fy.result()
     seen = {norm(it["title"]) for it in items}
     bad = ('album', 'playlist', 'compilation', 'full', ' mix', 'mixtape', 'interview')
     qtok = [t for t in toks(query) if len(t) >= 3]
     yt = []
-    for raw, vid in yt_search(query, 25):
+    for raw, vid in ytraw:
         if any(b in raw.lower() for b in bad):
             continue
         ct = clean_title(raw)
@@ -1116,13 +1120,38 @@ def do_download(chat, title, artist, target=None):
         CACHE.pop(key, None)
     st = send_text(chat, tr(chat, "downloading"))
     smid = (st.get("result") or {}).get("message_id")
-    start_ticker(chat, smid, tr(chat, "downloading"), expect=100)
+    start_ticker(chat, smid, tr(chat, "downloading"), expect=40)
+    # fast path: this runner already has WARP up, so no workflow spin-up
+    if _inline_ok():
+        try:
+            if finish_download(chat, title, artist, target, key, mk, smid, announce=False):
+                return
+        finally:
+            _inline_done()
     if dispatch_download(chat, title, artist, target, lk, smid):
         return
     finish_download(chat, title, artist, target, key, mk, smid)
 
 
 GH_HDR = None
+INLINE_LIMIT = int(os.environ.get("INLINE_DL", "2"))
+_DL_N = 0
+_DL_LOCK = threading.Lock()
+
+
+def _inline_ok():
+    global _DL_N
+    with _DL_LOCK:
+        if _DL_N >= INLINE_LIMIT or not proxy_alive():
+            return False
+        _DL_N += 1
+        return True
+
+
+def _inline_done():
+    global _DL_N
+    with _DL_LOCK:
+        _DL_N -= 1
 
 
 def _gh_hdr():
@@ -1151,38 +1180,43 @@ def dispatch_download(chat, title, artist, target, lk, smid):
         return False
 
 
-def finish_download(chat, title, artist, target, key, mk, smid=None):
+def finish_download(chat, title, artist, target, key, mk, smid=None, announce=True):
     path = None
+    ok = False
     try:
         call("sendChatAction", chat_id=chat, action="upload_voice")
         path = download(target, title, artist)
         log("downloaded", path, os.path.getsize(path))
         r = send_audio(chat, path, title, artist, markup=mk)
         if r.get("ok"):
+            ok = True
             try:
                 CACHE[key] = r["result"]["audio"]["file_id"]
                 save_cache()
             except Exception:
                 pass
-        else:
+        elif announce:
             send_text(chat, "❌ " + str(r.get("description", "send failed")))
     except Exception as e:
         log("download EXC", repr(e))
-        send_text(chat, tr(chat, "failed"))
-        try:
-            if chat != OWNER_ID:
-                send_text(OWNER_ID, f"⚠️ Download failed\nfrom: {chat}\ntitle: {title}\nartist: {artist}\ntarget: {str(target)[:140]}\nerr: {str(e)[:280]}")
-        except Exception:
-            pass
+        if announce:
+            send_text(chat, tr(chat, "failed"))
+            try:
+                if chat != OWNER_ID:
+                    send_text(OWNER_ID, f"⚠️ Download failed\nfrom: {chat}\ntitle: {title}\nartist: {artist}\ntarget: {str(target)[:140]}\nerr: {str(e)[:280]}")
+            except Exception:
+                pass
     finally:
-        stop_ticker(chat, smid)
-        if smid:
+        if ok or announce:
+            stop_ticker(chat, smid)
+        if smid and (ok or announce):
             call("deleteMessage", chat_id=chat, message_id=smid)
         if path:
             try:
                 os.remove(path)
             except Exception:
                 pass
+    return ok
 
 
 def picker_markup(chat, key, page):
