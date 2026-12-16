@@ -684,7 +684,11 @@ def _lyrics_like(t, expect_eth=False):
     return True
 
 
-def yt_lyrics(url, expect_eth=None):
+def eth_ratio(t):
+    return eth_count(t) / max(1, len(t or ""))
+
+
+def yt_lyrics(url, expect_eth=None, prefer_eth=False):
     """lyrics posted in the video description or top comments"""
     data = None
     end = time.time() + 120
@@ -706,22 +710,32 @@ def yt_lyrics(url, expect_eth=None):
     artist = (data.get("uploader") or data.get("channel") or "").replace(" - Topic", "").strip()
     desc = (data.get("description") or "").strip()
     texts = [(c.get("text") or "") for c in (data.get("comments") or [])]
+    native = eth_count(" ".join([title, desc] + texts)) >= 30 or prefer_eth
     if expect_eth is None:
-        expect_eth = eth_count(" ".join([title, desc] + texts)) >= 30
-    best = None
-    for c in data.get("comments") or []:
-        t = (c.get("text") or "").strip()
-        if not _lyrics_like(t, expect_eth):
-            continue
-        lines = len([l for l in t.splitlines() if l.strip()])
-        eth = eth_count(t)
-        score = lines * 3 + min(len(t), 4000) / 80 + min(eth, 2000) / 30 + min(c.get("like_count") or 0, 300) / 60
-        if best is None or score > best[0]:
-            best = (score, t)
+        expect_eth = native
+
+    def pick(want_eth):
+        best = None
+        for c in data.get("comments") or []:
+            t = (c.get("text") or "").strip()
+            if not _lyrics_like(t, want_eth):
+                continue
+            lines = len([l for l in t.splitlines() if l.strip()])
+            eth = eth_count(t)
+            score = lines * 3 + min(len(t), 4000) / 80 + min(eth, 2000) / 30 + min(c.get("like_count") or 0, 300) / 60
+            if best is None or score > best[0]:
+                best = (score, t)
+        return best
+
+    best = pick(expect_eth)
+    translit = False
+    if best is None and expect_eth:
+        best = pick(False)          # latin transliteration fallback
+        translit = bool(best)
     if best:
         log("yt-comments lyrics", repr(title)[:50], "len", len(best[1]), "eth", eth_count(best[1]))
         return {"title": title, "artist": artist, "lyrics": best[1], "dur": 0,
-                "yturl": url, "score": 0.85, "src": "yt-comments"}
+                "yturl": url, "score": 0.85, "src": "yt-comments", "translit": translit}
     if _lyrics_like(desc, expect_eth):
         log("yt-desc lyrics", repr(title)[:50], "len", len(desc))
         return {"title": title, "artist": artist, "lyrics": desc, "dur": 0,
@@ -729,7 +743,7 @@ def yt_lyrics(url, expect_eth=None):
     return None
 
 
-def yt_lyrics_search(raw, skip_url="", budget=45):
+def yt_lyrics_search(raw, skip_url="", budget=45, prefer_eth=False):
     """look for a dedicated lyrics video of the same song and read its comments"""
     base = strip_noise(raw) or (raw or "")
     end = time.time() + budget
@@ -744,22 +758,23 @@ def yt_lyrics_search(raw, skip_url="", budget=45):
             if u == skip_url or u in seen:
                 continue
             seen.add(u)
-            hit = yt_lyrics(u)
+            hit = yt_lyrics(u, prefer_eth=prefer_eth)
             if hit:
                 log("yt-lyrics-video hit", repr(title)[:50])
                 return hit
     return None
 
 
-def resolve_lyrics(raw, artist="", url="", force_yt=False):
+def resolve_lyrics(raw, artist="", url="", force_yt=False, prefer_eth=False):
     """try every provider with many query shapes; return best item or None"""
-    ck = norm(raw) + "|" + norm(artist) + "|" + norm((url or "")[-11:]) + ("|f" if force_yt else "")
+    ck = (norm(raw) + "|" + norm(artist) + "|" + norm((url or "")[-11:])
+          + ("|f" if force_yt else "") + ("|e" if prefer_eth else ""))
     if ck in LYR_CACHE:
         return LYR_CACHE[ck]
     deadline = time.time() + 25
     best = None
     if force_yt and url:
-        hit = yt_lyrics(url) or yt_lyrics_search(raw, url)
+        hit = yt_lyrics(url, prefer_eth=prefer_eth) or yt_lyrics_search(raw, url)
         if hit:
             best = hit
 
@@ -769,6 +784,8 @@ def resolve_lyrics(raw, artist="", url="", force_yt=False):
             if not it.get("lyrics"):
                 continue
             s = match_score(raw, it["title"], it["artist"])
+            if prefer_eth and eth_ratio(it["lyrics"]) < 0.10:
+                s *= 0.5          # native script wins when the user reads Amharic
             if best is None or s > best["score"]:
                 best = dict(it, score=s, src="lrclib")
 
@@ -784,11 +801,11 @@ def resolve_lyrics(raw, artist="", url="", force_yt=False):
     tover = sim(raw, best["title"]) if best else 0.0
     trusted = bool(best) and (tover >= 0.6 or (best["score"] >= 0.9 and tover > 0))
     if url and not trusted:
-        hit = yt_lyrics(url)
+        hit = yt_lyrics(url, prefer_eth=prefer_eth)
         if hit:
             best = hit
         else:
-            hit = yt_lyrics_search(raw, url)
+            hit = yt_lyrics_search(raw, url, prefer_eth=prefer_eth)
             if hit:
                 best = hit
     if best and best.get("src") == "lrclib" and not trusted:
@@ -824,6 +841,8 @@ def resolve_lyrics(raw, artist="", url="", force_yt=False):
                 break
     if best and best.get("score", 0) < 0.4:
         best = None
+    if best and prefer_eth and eth_ratio(best["lyrics"]) < 0.10:
+        best["translit"] = True
     if len(LYR_CACHE) > 400:
         LYR_CACHE.clear()
     LYR_CACHE[ck] = best
@@ -1259,9 +1278,11 @@ def _load_lyrics(chat, it, force=False):
     if not it.get("lyrics", "").strip() and not it.get("tried"):
         it["tried"] = True
         raw = it.get("raw") or (it.get("title", "") + " " + it.get("artist", "")).strip()
-        hit = resolve_lyrics(raw, it.get("artist") or "", it.get("yturl") or "", force)
+        hit = resolve_lyrics(raw, it.get("artist") or "", it.get("yturl") or "", force,
+                             prefer_eth=get_lang(chat) == "am")
         if hit and hit.get("lyrics"):
             it["lyrics"] = hit["lyrics"]
+            it["translit"] = bool(hit.get("translit"))
             if not it.get("artist") and hit.get("artist"):
                 it["artist"] = hit["artist"]
             if not it.get("title") and hit.get("title"):
@@ -1270,8 +1291,15 @@ def _load_lyrics(chat, it, force=False):
 
 
 def _lyrics_text(chat, it):
-    header = f"🎵 {it.get('title') or 'YouTube'}" + (f" — {it['artist']}" if it.get("artist") else "")
-    body = (it.get("lyrics") or "").strip() or tr(chat, "no_lyrics")
+    title = it.get("title") or "YouTube"
+    artist = it.get("artist") or ""
+    if norm(artist) == norm(title):
+        artist = ""
+    header = f"🎵 {title}" + (f" — {artist}" if artist else "")
+    body = (it.get("lyrics") or "").strip()
+    if body and it.get("translit"):
+        body = "🔤 Transliteration\n\n" + body
+    body = body or tr(chat, "no_lyrics")
     if not (it.get("lyrics") or "").strip() and it.get("yturl"):
         body += "\n\n▶️ " + it["yturl"]
     maxlen = 4096 - len(header) - 60 - len(SUPPORT)
