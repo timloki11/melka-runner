@@ -942,18 +942,40 @@ def proxy_alive():
         return False
 
 
-def heal_proxy():
-    log("heal_proxy: re-registering WARP")
-    for args in (["disconnect"], ["registration", "delete"], ["registration", "new"],
-                 ["mode", "proxy"], ["proxy", "port", "40000"], ["connect"]):
-        try:
-            subprocess.run(["sudo", "warp-cli", "--accept-tos"] + args,
-                           capture_output=True, text=True, timeout=30)
-        except Exception as e:
-            log("heal EXC", repr(e)[:100])
-        time.sleep(2)
-    time.sleep(10)
-    log("heal_proxy: alive", proxy_alive())
+def yt_probe():
+    """does YouTube actually serve this WARP egress? (robots.txt is not enough)"""
+    cmd = ["yt-dlp", "--print", "title", "--skip-download", "--no-warnings",
+           "--socket-timeout", "15", "--proxy", PROXY,
+           "--extractor-args", "youtube:player_client=default"]
+    if COOKIES:
+        cmd += ["--cookies", COOKIES]
+    cmd.append("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+        return bool((r.stdout or "").strip())
+    except Exception as e:
+        log("probe EXC", repr(e)[:100])
+        return False
+
+
+def heal_proxy(tries=3):
+    """re-register WARP until YouTube stops answering 'confirm you're not a bot'"""
+    for i in range(tries):
+        log("heal_proxy: re-registering WARP", i + 1)
+        for args in (["disconnect"], ["registration", "delete"], ["registration", "new"],
+                     ["mode", "proxy"], ["proxy", "port", "40000"], ["connect"]):
+            try:
+                subprocess.run(["sudo", "warp-cli", "--accept-tos"] + args,
+                               capture_output=True, text=True, timeout=30)
+            except Exception as e:
+                log("heal EXC", repr(e)[:100])
+            time.sleep(1.5)
+        time.sleep(8)
+        if proxy_alive() and yt_probe():
+            log("heal_proxy: clean ip on try", i + 1)
+            return True
+    log("heal_proxy: still flagged")
+    return False
 
 
 def _dl_pass(cand, clients, state, budget):
@@ -992,19 +1014,23 @@ def download(target, title="", artist=""):
     healed_at = 0.0
     for ci, cand in enumerate(cands):
         if ci == 0 and not proxy_alive():
-            heal_proxy()
+            if not heal_proxy(2):
+                raise RuntimeError("queueing retry (rotating ip)")
             healed_at = time.time()
         p = _dl_pass(cand, FAST_CLIENTS if ci == 0 else CLIENTS, state, 110)
         if p:
             return p
         if state.get("flagged") or not proxy_alive():
             if time.time() - healed_at > 60:
-                heal_proxy()
+                if not heal_proxy(2):
+                    break
                 healed_at = time.time()
             state["flagged"] = False
             p = _dl_pass(cand, FAST_CLIENTS, state, 90)
             if p:
                 return p
+        if state.get("flagged"):
+            break
     raise RuntimeError("all attempts failed (" + (state["err"] or "no output")[:180] + ")")
 
 
@@ -1141,27 +1167,39 @@ def do_download(chat, title, artist, target=None):
     smid = (st.get("result") or {}).get("message_id")
     start_ticker(chat, smid, tr(chat, "downloading"), expect=40)
     # fast path: this runner already has WARP up, so no workflow spin-up
+    tried = False
     if _inline_ok():
+        tried = True
         try:
             if finish_download(chat, title, artist, target, key, mk, smid, announce=False):
                 return
         finally:
             _inline_done()
+        _flag_bad_ip()
     if dispatch_download(chat, title, artist, target, lk, smid):
         return
-    finish_download(chat, title, artist, target, key, mk, smid)
+    if not tried and time.time() >= YT_BAD_UNTIL:
+        finish_download(chat, title, artist, target, key, mk, smid)
+        return
+    stop_ticker(chat, smid)
+    if smid:
+        call("deleteMessage", chat_id=chat, message_id=smid)
+    send_text(chat, tr(chat, "failed"))
 
 
 GH_HDR = None
 INLINE_LIMIT = int(os.environ.get("INLINE_DL", "2"))
 _DL_N = 0
 _DL_LOCK = threading.Lock()
+YT_BAD_UNTIL = 0.0
+_HEALING = threading.Event()
 
 
 def _inline_ok():
     global _DL_N
     with _DL_LOCK:
-        if _DL_N >= INLINE_LIMIT or not proxy_alive():
+        if (_DL_N >= INLINE_LIMIT or time.time() < YT_BAD_UNTIL
+                or not proxy_alive()):
             return False
         _DL_N += 1
         return True
@@ -1171,6 +1209,27 @@ def _inline_done():
     global _DL_N
     with _DL_LOCK:
         _DL_N -= 1
+
+
+def _flag_bad_ip():
+    """poller's long-lived WARP ip got flagged: pause inline, rotate WARP in background"""
+    global YT_BAD_UNTIL
+    YT_BAD_UNTIL = time.time() + 600
+
+    def work():
+        global YT_BAD_UNTIL
+        if _HEALING.is_set():
+            return
+        _HEALING.set()
+        try:
+            if heal_proxy(3):
+                YT_BAD_UNTIL = 0.0
+            else:
+                YT_BAD_UNTIL = time.time() + 600
+        finally:
+            _HEALING.clear()
+
+    threading.Thread(target=work, daemon=True).start()
 
 
 def _gh_hdr():
