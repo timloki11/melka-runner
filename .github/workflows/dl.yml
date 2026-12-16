@@ -19,27 +19,32 @@ jobs:
             ~/.deno
             ~/.cache/pip
           key: tools-v1
-      - name: warp
+      - name: setup
         run: |
-          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
-          sudo apt-get -qq update >/dev/null 2>&1
-          sudo apt-get -qq install -y cloudflare-warp >/dev/null 2>&1
-          warp-cli --accept-tos registration new || true
-          warp-cli --accept-tos mode proxy || true
-          warp-cli --accept-tos proxy port 40000 || true
-          warp-cli --accept-tos connect || true
-          sleep 10
-          curl -sS -m 15 --proxy socks5h://127.0.0.1:40000 https://ifconfig.me; echo
-      - name: tools
-        run: |
-          if [ ! -x "$HOME/.deno/bin/deno" ]; then
-            curl -fsSL https://deno.land/install.sh | sh -s -- -y >/dev/null 2>&1 || true
-          fi
+          (
+            curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+            echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+            sudo apt-get -qq update >/dev/null 2>&1
+            sudo apt-get -qq install -y cloudflare-warp ffmpeg >/dev/null 2>&1
+            warp-cli --accept-tos registration new || true
+            warp-cli --accept-tos mode proxy || true
+            warp-cli --accept-tos proxy port 40000 || true
+            warp-cli --accept-tos connect || true
+          ) &
+          W=$!
+          (
+            pip install -q -U --pre "yt-dlp[default]" requests 2>&1 | tail -1
+            if [ ! -x "$HOME/.deno/bin/deno" ]; then
+              curl -fsSL https://deno.land/install.sh | sh -s -- -y >/dev/null 2>&1 || true
+            fi
+            echo "${{ secrets.YT_COOKIES }}" | base64 -d | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/c.txt 2>/dev/null || true
+          ) &
+          T=$!
+          wait $T
+          wait $W
           echo "$HOME/.deno/bin" >> "$GITHUB_PATH"
-          pip install -q -U --pre "yt-dlp[default]" requests 2>&1 | tail -1
-          echo "${{ secrets.YT_COOKIES }}" | base64 -d | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/c.txt 2>/dev/null || true
-          command -v ffmpeg || sudo apt-get -qq install -y ffmpeg >/dev/null 2>&1
+          sleep 8
+          curl -sS -m 15 --proxy socks5h://127.0.0.1:40000 https://ifconfig.me; echo
       - name: send
         env:
           TG: ${{ secrets.TELEGRAM_TOKEN }}
