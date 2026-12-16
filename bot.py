@@ -300,30 +300,19 @@ def delete_msg(chat, mid):
         log("del EXC", repr(e)[:120])
 
 
-CMDS = {
-    "": [("start", "🎵 Start"), ("restart", "🔄 Restart Bot"),
-         ("language", "🌐 Change Language"), ("help", "❓ Help")],
-    "en": [("start", "🎵 Start"), ("restart", "🔄 Restart Bot"),
-           ("language", "🌐 Change Language"), ("help", "❓ Help")],
-    "am": [("start", "🎵 ጀምር"), ("restart", "🔄 ቦትን እንደገና አስጀምር"),
-           ("language", "🌐 ቋንቋ ቀይር"), ("help", "❓ እርዳታ")],
-    "om": [("start", "🎵 Jalqabi"), ("restart", "🔄 Bot irra deebi'i"),
-           ("language", "🌐 Afaan jijjiiri"), ("help", "❓ Gargaarsa")],
-}
+CMDS = [("start", "🎵 Start"), ("restart", "🔄 Restart bot"),
+        ("language", "🌐 Change language"), ("help", "❓ Help")]
 
 
 def set_commands():
-    """populate the '/' menu in Telegram (per app language)"""
-    for lang, items in CMDS.items():
-        scope = {"type": "all_private_chats"}
-        if lang:
-            scope["language_code"] = lang
-        r = call("setMyCommands", scope=json.dumps(scope),
-                 commands=json.dumps([{"command": c, "description": d} for c, d in items]))
-        log("setMyCommands", lang or "default", r.get("ok"))
+    """populate the '/' menu in Telegram (per-language scopes are ignored by the API)"""
+    r = call("setMyCommands", commands=json.dumps(
+        [{"command": c, "description": d} for c, d in CMDS]))
+    log("setMyCommands", r.get("ok"))
 
 
-def menu_markup(chat):    return {"inline_keyboard": [
+def menu_markup(chat):
+    return {"inline_keyboard": [
         [{"text": tr(chat, "lang_btn"), "callback_data": "lg"}],
         [{"text": tr(chat, "restart_btn"), "callback_data": "rst"}],
     ]}
