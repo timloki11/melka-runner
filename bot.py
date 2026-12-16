@@ -272,6 +272,43 @@ def clip(s, n):
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+TICKERS = {}
+
+
+def _bar(p, n=10):
+    k = max(0, min(n, int(p * n)))
+    return "▓" * k + "░" * (n - k)
+
+
+def start_ticker(chat, mid, label, expect=100):
+    """live countdown on a status message until it is replaced/deleted"""
+    if not mid:
+        return
+    ev = threading.Event()
+    TICKERS[(chat, mid)] = ev
+
+    def run():
+        t0 = time.time()
+        while not ev.wait(6):
+            el = time.time() - t0
+            if el > 900:
+                break
+            left = expect - el
+            tail = f"~{int(left)}s" if left > 3 else "…"
+            txt = f"{label}\n\n{_bar(el / expect if expect else 0.5)}  {int(el) // 60}:{int(el) % 60:02d}  {tail}"
+            if not edit_text(chat, mid, txt).get("ok"):
+                break
+        TICKERS.pop((chat, mid), None)
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def stop_ticker(chat, mid):
+    ev = TICKERS.pop((chat, mid), None)
+    if ev:
+        ev.set()
+
+
 def is_member(chat):
     try:
         r = requests.get(f"{API}/getChatMember", params={"chat_id": CHANNEL, "user_id": chat}, timeout=20).json()
@@ -1079,6 +1116,7 @@ def do_download(chat, title, artist, target=None):
         CACHE.pop(key, None)
     st = send_text(chat, tr(chat, "downloading"))
     smid = (st.get("result") or {}).get("message_id")
+    start_ticker(chat, smid, tr(chat, "downloading"), expect=100)
     if dispatch_download(chat, title, artist, target, lk, smid):
         return
     finish_download(chat, title, artist, target, key, mk, smid)
@@ -1137,6 +1175,7 @@ def finish_download(chat, title, artist, target, key, mk, smid=None):
         except Exception:
             pass
     finally:
+        stop_ticker(chat, smid)
         if smid:
             call("deleteMessage", chat_id=chat, message_id=smid)
         if path:
@@ -1216,7 +1255,9 @@ def show_lyrics(chat, key, idx, mid=None, force=False):
     if force or (not it.get("lyrics", "").strip() and not it.get("tried")):
         if mid:
             edit_text(chat, mid, tr(chat, "lyr_fetch"))
+        start_ticker(chat, mid, tr(chat, "lyr_fetch"), expect=25)
     _load_lyrics(chat, it, force)
+    stop_ticker(chat, mid)
     back_page = idx // PER_PAGE
     rows = [[{"text": tr(chat, "download_btn"), "callback_data": f"d:{key}:{idx}"}]]
     if it.get("yturl") and not (it.get("lyrics") or "").strip():
@@ -1244,7 +1285,9 @@ def show_lyrics_box(chat, key, idx, mid=None, force=False, audio_mid=None):
     elif force or (not it.get("lyrics", "").strip() and not it.get("tried")):
         edit_text(chat, mid, tr(chat, "lyr_fetch"))
     if force or (not it.get("lyrics", "").strip() and not it.get("tried")):
+        start_ticker(chat, mid, tr(chat, "lyr_fetch"), expect=25)
         _load_lyrics(chat, it, force)
+        stop_ticker(chat, mid)
     rows = []
     if it.get("yturl") and not (it.get("lyrics") or "").strip():
         rows.append([{"text": tr(chat, "yt_btn"), "callback_data": f"yr:{key}:{idx}"}])
@@ -1291,7 +1334,9 @@ def handle_text(chat, text):
         return
     msg = send_text(chat, tr(chat, "searching"))
     mid = (msg.get("result") or {}).get("message_id")
+    start_ticker(chat, mid, tr(chat, "searching"), expect=20)
     items = search_all(text)
+    stop_ticker(chat, mid)
     if items:
         key = hashlib.md5((str(chat) + low).encode()).hexdigest()[:10]
         RESULTS[key] = items
